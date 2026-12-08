@@ -9,7 +9,7 @@ export function unavailableGroup(providers) {
   const list = element('ul', 'component-details');
   for (const provider of providers) {
     const reason = provider.reason || (provider.packages?.length ? text.childTurnsUnavailable : text.cliPlatformUnavailable);
-    list.append(element('li', '', `${provider.name} — ${reason}`));
+    list.append(element('li', '', `${provider.name.product} — ${reason}`));
   }
   group.append(list);
   return group;
@@ -35,7 +35,10 @@ export function renderProviderList(rows, loginStates, selected, select) {
       const entry = button('', () => select(id));
       entry.className = 'provider-list-button';
       if (id === selected) entry.setAttribute('aria-current', 'true');
-      entry.append(dot(tone), element('span', '', row.provider.name), element('span', 'hint', label));
+      const name = element('span', 'provider-list-name');
+      name.append(element('span', 'provider-list-product', row.name.product));
+      if (row.name.vendor) name.append(element('small', 'hint provider-vendor', row.name.vendor));
+      entry.append(dot(tone), name, element('span', 'hint', label));
       buttons.set(id, entry);
       section.append(entry);
     }

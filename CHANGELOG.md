@@ -15,6 +15,7 @@ v2.4 では、`start_agent` で頼んだ非同期の子を親の turn から切�
 - Console のチャットに Agents パネルを追加し、動いている子の確認、停止、承認への回答ができます。サイドバーに子が動いている会話の印を付け、自動で始まった turn を区切りの行と Monitor の `Auto` の印で示します。
 - Console の動作中 turn の一覧から、子のターンを除きました。
 - Console の設定画面を 2 ペインにし、左の一覧で名前の検索やタグごとの確認、右の編集欄で設定の変更ができるようにしました。Aliases、Toolsets、MCPs の編集欄を整理し、保存ボタンと `⋯` メニューを上部にまとめました。
+- Host Console の Providers と Models を、左の一覧から選び、右の欄で編集できる画面にしました。広い画面では一覧を表示したまま、右の編集欄だけをスクロールできます。Host と Child でプロバイダーを製品名で表示し、API キーは共通の Secrets から選べます。
 - Console の MCPs で、接続確認で取得したツール名と説明を一覧表示し、検索できるようにしました。
 - Console の左メニューを整理し、Host 名のメニューから Settings (General / Updates / Endpoint / Secrets / Limits) を開くようにしました。旧 URL は新しい画面へ転送します。
 - Settings › Updates で、GitHub Releases の確認、sha256 の検証、実行ファイルの差し替えができます。systemd 下では自動で再起動し、実行中の turn は待つか中断するかを選べます。見張り役がない場合は手動の再起動を案内します。Linux x64 の Host のみ対応します。

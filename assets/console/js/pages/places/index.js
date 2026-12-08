@@ -45,7 +45,6 @@ export async function renderPlaces(main, context) {
     newLabel: "New place",
     singular: "place",
     items: config.places || {},
-    listTitle: "All places",
     emptyText: "No places yet. Create one to say where work runs and which folders it may use.",
     notices: [catalogNotice(error), childrenNotice(childrenError)],
     row: (_name, place) => ({ sub: [place.on, place.cwd].filter(Boolean).join(" · ") || null }),

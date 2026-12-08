@@ -223,7 +223,6 @@ a:hover { color: #6fd3c3; }
   .main { padding: 16px; }
 }
 
-/* Split collection pages share the main scroll container. */
 .entity-split {
   display: grid;
   grid-template-columns: 240px minmax(0, 760px);
@@ -231,14 +230,10 @@ a:hover { color: #6fd3c3; }
   align-items: start;
 }
 .entity-list-pane {
-  position: sticky;
-  top: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
-  max-height: 100dvh;
   overflow-x: hidden;
-  overflow-y: auto;
   padding-inline-end: 12px;
   border-inline-end: 1px solid var(--hairline);
 }
@@ -256,11 +251,32 @@ a:hover { color: #6fd3c3; }
   .entity-split { grid-template-columns: 280px minmax(0, 1120px); }
 }
 
+@media (min-width: 960px) {
+  .main--split {
+    height: 100dvh;
+    overflow: hidden;
+  }
+  .main--split > .entity-split-extra {
+    max-height: 33%;
+    overflow-y: auto;
+  }
+  .entity-split {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .entity-list-pane,
+  .entity-detail-pane {
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .entity-list-pane { align-content: start; }
+}
+
 @media (width < 960px) {
   .entity-split { grid-template-columns: minmax(0, 1fr); }
   .entity-list-pane {
-    position: static;
-    max-height: none;
     overflow: clip visible;
     padding-inline-end: 0;
     border: 0;

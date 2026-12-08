@@ -1,3 +1,4 @@
+import { providerName } from "./provider-names.js";
 import { selectInput, setSelectChoices } from "./form.js";
 
 // A release date in an id ("claude-opus-4-5-20251101") says nothing a label needs.
@@ -19,8 +20,9 @@ export function modelLabel(catalogModel) {
   return `${family[0].toUpperCase()}${family.slice(1)} ${major}${minor ? `.${minor}` : ""}`;
 }
 
-export const providerLabel = (value) => value ? value[0].toUpperCase() + value.slice(1) : value;
-export const effortLabel = (value) => value === "xhigh" ? "XHigh" : providerLabel(value);
+const capitalized = (value) => value ? value[0].toUpperCase() + value.slice(1) : value;
+export const providerLabel = (value) => providerName(value, { displayName: capitalized(value) }).product;
+export const effortLabel = (value) => value === "xhigh" ? "XHigh" : capitalized(value);
 
 export function modelWithEffortLabel(catalog, ref, effort) {
   return [modelLabel(findModel(catalog, ref) ?? { model_ref: ref }), effortLabel(effort)].filter(Boolean).join(" ");

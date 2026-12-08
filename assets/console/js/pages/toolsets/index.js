@@ -129,7 +129,6 @@ export async function renderToolsets(main, context) {
     newLabel: "New toolset",
     singular: "toolset",
     items: config.toolsets || {},
-    listTitle: "All toolsets",
     emptyText: "No toolsets yet.",
     notices: [catalogNotice(error)],
     tagKind: "toolset",

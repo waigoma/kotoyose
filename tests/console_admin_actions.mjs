@@ -63,27 +63,30 @@ const cases = {
     api.poolState = async () => ({ pools: { "disconnected|claude/fixture": {
       cooldown_until: new Date(Date.now() + 60000).toISOString(),
     } } });
-    globalThis.location = { hash: "#/providers/connection/disconnected" };
+    globalThis.location = { hash: "#/providers/claude" };
     globalThis.requestAnimationFrame = (callback) => callback();
     const context = { config, rest: [], query: new URLSearchParams(), refresh: async () => {}, counts: {} };
-    await renderProviders(main, { ...context, rest: ["connection", "disconnected"] });
+    await renderProviders(main, { ...context, rest: ["claude"] });
     for (const [id, , label] of entries) {
       const row = main.all("a").find((a) => a.className === "connection-row" &&
         a.getAttribute("href").includes(`/connection/${id}`));
       const chip = row?.all("span").find((item) => item.className?.includes("state-chip"));
+      assert.ok(row?.textContent.includes(`child:${id}`));
       assert.ok(chip?.textContent.startsWith(label), `${id} should show ${label}`);
     }
     assert.match(main.textContent, /last seen 7m ago/);
     assert.match(main.textContent, /child login status timed out/);
-    const detail = document.body.all("aside")[0];
+    main.replaceChildren();
+    await renderProviders(main, { ...context, rest: ["claude", "connection", "disconnected"] });
+    const detail = main.all("aside")[0];
     assert.match(detail.textContent, /Disconnected · last seen 7m ago/);
     for (const text of ["Workspace folders", ...roots, "Codex sandbox limit", "read-only"]) {
       assert.ok(detail.textContent.includes(text));
     }
     destroyPeek();
     main.replaceChildren();
-    await renderProviders(main, { ...context, rest: ["connection", "waiting"] });
-    assert.ok(document.body.all("aside")[0].textContent.includes(oldVersion));
+    await renderProviders(main, { ...context, rest: ["claude", "connection", "waiting"] });
+    assert.ok(main.all("aside")[0].textContent.includes(oldVersion));
     destroyPeek();
 
     for (const render of [renderChildren, renderDashboard]) {

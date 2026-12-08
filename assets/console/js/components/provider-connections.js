@@ -2,89 +2,44 @@
 
 import { encodeSegment } from "../core/api.js";
 import { authLabel, authTone, checkingBadge, isCheckingUnknown, withCheckingDetail } from "../core/format.js";
+import { canonicalProviderId } from "./provider-names.js";
 import { childConnectionBadge } from "./provider-badges.js";
 
 const CLAUDE_SUBSCRIPTION_PROVIDERS = new Set(["claude", "anthropic"]);
-
-export const PROVIDER_TO_FAMILY = {
-  claude: "claude",
-  anthropic: "claude",
-  codex: "openai",
-  openai: "openai",
-  antigravity: "google",
-  cursor: "cursor",
-  grok: "grok",
-};
-
-export const PROVIDER_FAMILIES = [
-  { key: "claude", label: "Claude", monogram: "C", defaultProvider: "claude" },
-  { key: "openai", label: "OpenAI", monogram: "O", defaultProvider: "codex" },
-  { key: "google", label: "Google", monogram: "G", defaultProvider: "antigravity" },
-  { key: "cursor", label: "Cursor", monogram: "Cu", defaultProvider: "cursor" },
-  { key: "grok", label: "Grok Build", monogram: "Gk", defaultProvider: "grok" },
-  { key: "other", label: "Other", monogram: "+", defaultProvider: "", optional: true },
-];
-
-const VALID_FAMILY_KEYS = new Set(PROVIDER_FAMILIES.map((f) => f.key));
-
-export function familyForProvider(provider) {
-  const key = String(provider || "").trim().toLowerCase();
-  return Object.hasOwn(PROVIDER_TO_FAMILY, key) ? PROVIDER_TO_FAMILY[key] : "other";
-}
 
 export function isClaudeSubscription(provider, kind) {
   return kind === "subscription" && CLAUDE_SUBSCRIPTION_PROVIDERS.has(String(provider || "").trim().toLowerCase());
 }
 
-function filterQueryString(filter = {}) {
-  const params = new URLSearchParams();
-  if (filter.family && filter.family !== "all" && VALID_FAMILY_KEYS.has(filter.family)) {
-    params.set("family", filter.family);
-  }
-  if (filter.attention) {
-    params.set("attention", "1");
-  }
-  if (filter.provider) {
-    params.set("provider", filter.provider);
-  }
-  return params.toString();
+const DRIVER_PROVIDERS = {
+  "claude.agent-sdk": "claude",
+  "codex.app-server": "codex",
+};
+
+export function connectionProviderId(conn, config) {
+  const { driver, provider } = conn;
+  if (driver === "openai") return "openai_compat";
+  return canonicalProviderId(provider || config?.catalog?.drivers?.[driver]?.provider
+    || DRIVER_PROVIDERS[driver] || driver || "claude");
 }
 
-export function providersHash(filter = {}) {
-  const qs = filterQueryString({ family: filter.family, attention: filter.attention });
-  return qs ? `#/providers?${qs}` : "#/providers";
+export function providerHash(id) {
+  return `#/providers/${encodeSegment(canonicalProviderId(id))}`;
 }
 
-export function providerHash(driver, filter = {}) {
-  const qs = filterQueryString({ family: filter.family, attention: filter.attention });
-  const base = `#/providers/${encodeSegment(driver)}`;
-  return qs ? `${base}?${qs}` : base;
+export function connectionHash(id, provider) {
+  return `${providerHash(provider)}/connection/${encodeSegment(id)}`;
 }
 
-export function connectionHash(id, filter = {}) {
-  const qs = filterQueryString(filter);
-  const base = `#/providers/connection/${encodeSegment(id)}`;
-  return qs ? `${base}?${qs}` : base;
-}
-
-export function parseFilterFromQuery(query) {
-  const params = query instanceof URLSearchParams
-    ? query
-    : (() => {
-        const raw = typeof location !== "undefined" ? String(location.hash || "") : "";
-        const idx = raw.indexOf("?");
-        return new URLSearchParams(idx >= 0 ? raw.slice(idx + 1) : "");
-      })();
-  const rawFamily = String(params.get("family") || "").trim().toLowerCase();
-  const family = VALID_FAMILY_KEYS.has(rawFamily) ? rawFamily : "all";
-  const attentionVal = params.get("attention");
-  const attention = attentionVal === "1" || attentionVal === "true";
-  const defaultProvider = (params.get("provider") || "").trim();
-  return { family, attention, defaultProvider };
-}
+export const CONNECTION_AUTH_LABELS = {
+  subscription: "Login",
+  api_key: "API key",
+  local_llm: "Local LLM",
+  endpoint: "Local LLM",
+};
 
 function isKeyOrEndpointConnection(conn) {
-  return Boolean(conn && (conn.kind === "api_key" || conn.kind === "endpoint"));
+  return Boolean(conn && (conn.kind === "api_key" || conn.kind === "endpoint" || conn.kind === "local_llm"));
 }
 
 export function connectionAuthBadge(conn, setSecretNames) {

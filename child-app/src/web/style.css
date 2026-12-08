@@ -121,6 +121,17 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .component-output-log { max-height: 240px; overflow: auto; }
 
 .provider-heading { display: flex; align-items: center; gap: 10px; }
+.provider-name-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+}
+.provider-vendor {
+  margin-inline-start: 6px;
+  font-size: 0.75rem;
+}
+.provider-name-line > .provider-vendor { margin-inline-start: 0; }
 .provider-heading .card-title { overflow-wrap: anywhere; }
 .provider-card .card-head { align-items: center; }
 .provider-card .form { gap: 12px; }
@@ -353,6 +364,32 @@ button.overview-provider-row:hover:enabled { background: var(--card); }
 .provider-card .component-operation:not(:has(> p:empty + [hidden])) {
   border-top: 1px solid var(--hairline-soft);
   padding-top: 12px;
+}
+
+@media (min-width: 960px) {
+  .child .main:has(> #providers:not([hidden])) {
+    height: 100dvh;
+    overflow: hidden;
+  }
+  #providers {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+  }
+  #host-declarations:empty { display: none; }
+  .providers-layout {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  #provider-list,
+  #component-rows {
+    min-height: 0;
+    overflow-y: auto;
+  }
+  #provider-list { align-content: start; }
 }
 
 @media (max-width: 700px) {

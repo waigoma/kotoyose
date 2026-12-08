@@ -26,6 +26,41 @@ const { renderAliases } = await load("pages/aliases/index.js");
 const { renderPrompts } = await load("pages/prompts/index.js");
 const { usageByRef } = await load("core/references.js");
 
+test("provider panel heads show the product before the vendor", async () => {
+  const { providerPanelHead } = await load("components/provider-badges.js");
+  const { head, label } = providerPanelHead("claude", "1 connection");
+  assert.equal(label, "Claude Code (Anthropic)");
+  assert.match(head.textContent, /Claude CodeAnthropic/);
+});
+
+test("provider panel heads: group ids carry no vendor and only custom ids get Custom", async () => {
+  const { providerPanelHead } = await load("components/provider-badges.js");
+
+  const other = providerPanelHead("other", "2 connections");
+  assert.equal(other.label, "Other");
+  assert.ok(!other.head.textContent.includes("Custom"));
+
+  for (const [id, label] of [["openai", "OpenAI"], ["anthropic", "Anthropic"]]) {
+    const group = providerPanelHead(id, "1 connection");
+    assert.equal(group.label, label);
+    assert.ok(!group.label.includes("("), `${id} label must not carry a vendor`);
+    assert.ok(!group.head.textContent.includes("Custom"));
+  }
+
+  const custom = providerPanelHead("my-acp", "1 connection");
+  assert.equal(custom.label, "my-acp (Custom)");
+  assert.match(custom.head.textContent, /Custom/);
+});
+
+test("provider monograms use the company letter for company tiles and the product letter otherwise", async () => {
+  const { providerPanelHead } = await load("components/provider-badges.js");
+  const mark = (head) => head.all("span").find((node) => node.className.includes("provider-mark")).textContent;
+  const expected = { claude: "A", codex: "O", antigravity: "G", grok: "X", cursor: "C", openai_compat: "O", "my-acp": "M", openai: "O", anthropic: "A", other: "O" };
+  for (const [id, letter] of Object.entries(expected)) {
+    assert.equal(mark(providerPanelHead(id, "1").head), letter, `monogram for ${id}`);
+  }
+});
+
 const panel = () => document.body.all("aside")[0];
 const button = (label, rootNode = panel()) => {
   const found = rootNode.all("button").find((node) => node.textContent === label || node.getAttribute("aria-label") === label);
@@ -136,7 +171,7 @@ test("models_page_lists_and_saves: the list shows each model and the PUT body is
   const refreshes = [];
   api.putModel = async (...args) => puts.push(args);
   await mount(renderModels, modelConfig, [], { refresh: async (options) => refreshes.push(options) });
-  const row = document.body.all("a").find((node) => node.className === "row model-row");
+  const row = document.body.all("a").find((node) => node.className === "list-row compact");
   assert.equal(row.all("span").find((node) => node.className === "row-title").textContent, "Sol");
   assert.equal(row.all("span").find((node) => node.className === "mono model-id").textContent, "openai/gpt-x");
 
@@ -148,7 +183,7 @@ test("models_page_lists_and_saves: the list shows each model and the PUT body is
   assert.equal(withClass(panel(), "form-actions").length, 0);
   await type(control("Label"), "Sol");
   await type(control("Context window"), "300000");
-  control("Default effort").value = "high";
+  await button("high", effortGroup("Default effort")).click();
   await submit();
   assert.deepEqual(puts, [["openrouter/openai/gpt-x", {
     label: "Sol",
@@ -161,61 +196,108 @@ test("models_page_lists_and_saves: the list shows each model and the PUT body is
   assert.deepEqual(refreshes, [{ notice: "Saved." }]);
 });
 
-test("models page: providers are headings with a count and each row lines up its facts in small marks", async () => {
-  // The server's order (newest of each family first, by price) stands: Opus before Haiku, not by name.
+test("models page groups compact rows by product name in catalog order", async () => {
   const catalog = { ...componentCatalog, models: [
-    { model_ref: "claude/opus", label: "Opus 5.5", provider: "claude", model: "claude-opus-5-5", sources: ["bundled"],
-      efforts: ["low", "medium", "high"], effort: "medium", cost: 4, price: { input: 4, output: 20 }, context_window: 1000000, places: {} },
-    { model_ref: "claude/haiku", label: "Haiku 5.5", provider: "claude", model: "claude-haiku-5-5", sources: ["api"],
-      cost: 1, price: { input: 0.1, output: 0.5 }, places: { local: { connection: "claude-cli" } } },
+    { model_ref: "codex/gpt", label: "GPT", provider: "codex", model: "gpt", efforts: ["low", "high"], cost: 2 },
+    { model_ref: "claude/opus", label: "Opus 5.5", provider: "claude", model: "claude-opus-5-5",
+      efforts: ["low", "medium", "high", "max"], cost: 5 },
+    { model_ref: "claude/haiku", label: "Haiku 5.5", provider: "claude", model: "claude-haiku-5-5" },
+  ] };
+  const main = await mount(renderModels, modelConfig, [], { catalog });
+  assert.ok(main.classList.contains("main--split"));
+  const list = listPane(main);
+  assert.deepEqual(list.all("section").map((node) => node.getAttribute("aria-label")), ["Codex", "Claude Code"]);
+  const rows = list.all("a");
+  assert.deepEqual(rows.map((row) => withClass(row, "row-title")[0].textContent), ["GPT", "Opus 5.5", "Haiku 5.5"]);
+  const secondary = withClass(rows[1], "model-secondary")[0];
+  const id = withClass(secondary, "model-id")[0];
+  assert.ok(id.className.split(" ").includes("mono"));
+  assert.equal(id.textContent, "claude-opus-5-5");
+  const meta = withClass(secondary, "model-meta")[0];
+  assert.equal(withClass(rows[1], "compact-aside").length, 0);
+  assert.equal(withClass(meta, "effort-range")[0].textContent, "low–max");
+  const cost = withClass(meta, "cost-tier")[0];
+  assert.equal(cost.getAttribute("title"), "Cost: 5 of 5");
+  assert.equal(withClass(cost, "sr-only")[0].textContent, "Cost: 5 of 5");
+  const header = withClass(main, "page-head")[0];
+  assert.equal(button("Refresh list", header).textContent, "Refresh list");
+  assert.equal(header.all("a").find((node) => node.textContent === "Add model").className, "btn btn-primary");
+  await type(control("Search Models", list), "haiku");
+  assert.deepEqual(list.all("a").map((row) => withClass(row, "row-title")[0].textContent), ["Haiku 5.5"]);
+});
+
+test("model search matches visible labels and model references", async () => {
+  const catalog = { ...componentCatalog, models: [
+    { model_ref: "claude/claude-fable-5-2", provider: "claude", model: "claude-fable-5-2" },
     ...componentCatalog.models,
   ] };
   const main = await mount(renderModels, modelConfig, [], { catalog });
-  const sections = main.all("section").filter((node) => node.className === "tag-group");
-  assert.deepEqual(sections.map((node) => node.all("h3")[0].textContent), ["Claude2", "Openrouter1"]);
-  assert.equal(sections[0].all("span").find((node) => node.className === "group-count mono").textContent, "2");
-  const rows = main.all("a").filter((node) => node.className === "row model-row");
-  const cell = (row, name) => row.all("span").find((node) => node.className === `model-cell model-${name}`);
-  const [opus, haiku, sol] = rows;
-  assert.deepEqual(rows.map((row) => row.all("span")[1].textContent), ["Opus 5.5", "Haiku 5.5", "Sol"]);
-  assert.deepEqual(cell(opus, "efforts").all("span").map((node) => [node.textContent, node.className]),
-    [["low–high", "effort-range"], ["med", "effort-default"]], "the steps as one run, the default after it");
-  assert.equal(cell(sol, "efforts").textContent, "low · high", "two steps are named, not ranged");
-  assert.equal(cell(opus, "efforts").getAttribute("title"), "Efforts: Low, Medium (default), High");
-  assert.equal(cell(opus, "context").textContent, "1M");
-  assert.equal(cell(sol, "context").textContent, "200k");
-  assert.equal(cell(haiku, "context").textContent, "", "an unknown window leaves the column empty");
-  const costPart = (row, name) => cell(row, "cost").all("span").find((node) => node.className === name);
-  assert.equal(costPart(opus, "cost-on").textContent, "$$$$");
-  assert.equal(costPart(opus, "cost-off").textContent, "$", "four of five steps lit");
-  assert.equal(costPart(opus, "cost-tier").getAttribute("title"), "Cost: 4 of 5");
-  assert.equal(costPart(opus, "cost-price").textContent, "$4 / $20");
-  assert.equal(costPart(opus, "cost-price").getAttribute("title"), "per 1M tokens, input / output");
-  assert.equal(costPart(haiku, "cost-price").textContent, "$0.10 / $0.50");
-  assert.equal(costPart(haiku, "cost-on").textContent, "$");
-  assert.equal(cell(sol, "cost").textContent, "", "no tier and no price leave the column empty");
-  assert.deepEqual(cell(sol, "sources").all("span").map((node) => node.textContent), ["Bundled", "API", "Config"]);
-  assert.equal(cell(sol, "sources").all("span")[2].className, "source-badge is-config");
-  const places = cell(sol, "places").all("span").filter((node) => node.className === "place-state");
-  assert.deepEqual(places.map((node) => node.getAttribute("title")), ["local: via claude-cli", "win: no connection for model 'sol' on place 'win'"]);
-  assert.deepEqual(places.map((node) => node.all("span")[0].className), ["dot positive", "dot negative"]);
-  assert.equal(cell(opus, "places").textContent, "No place");
-  assert.equal(main.all("a").find((node) => node.textContent === "Add model").className, "btn btn-primary", "like New alias");
-  assert.equal(button("Refresh list", main).className, "btn");
-  const head = main.all("div").find((node) => node.className === "model-row model-head");
-  assert.deepEqual(head.children.map((node) => node.textContent), ["Model", "Efforts", "Context", "Cost", "Source", "Runs on"],
-    "one heading row on the rows' columns");
-  assert.equal(main.all("h2").find((node) => node.textContent === "All models"), undefined, "the groups carry the counts");
+  const list = listPane(main);
+  const search = control("Search Models", list);
+  for (const [query, ref] of [
+    ["Fable 5.2", "claude/claude-fable-5-2"],
+    ["Sol", "openrouter/openai/gpt-x"],
+    ["openrouter/openai/gpt-x", "openrouter/openai/gpt-x"],
+  ]) {
+    await type(search, query);
+    assert.deepEqual(list.all("a").map((row) => row.getAttribute("href")), [`#/models/${encodeURIComponent(ref)}`]);
+  }
 });
 
-test("models page: without any context window the column goes", async () => {
-  const catalog = { ...componentCatalog, models: componentCatalog.models.map(({ context_window: _, ...model }) => model) };
-  const main = await mount(renderModels, modelConfig, [], { catalog });
-  const head = main.all("div").find((node) => node.className === "model-row no-context model-head");
-  assert.deepEqual(head.children.map((node) => node.textContent), ["Model", "Efforts", "Cost", "Source", "Runs on"]);
-  const rows = main.all("a").filter((node) => node.className === "row model-row no-context");
-  assert.ok(rows.length);
-  assert.ok(rows.every((row) => !row.all("span").some((node) => node.className === "model-cell model-context")));
+const effortGroup = (label) => panel().all("div").find((node) =>
+  node.getAttribute("role") === "group" && node.getAttribute("aria-label") === label);
+
+test("model effort buttons save the provider default and toggle allowed steps", async () => {
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  const ref = "openrouter/openai/gpt-x";
+  await mount(renderModels, { models: { [ref]: { effort: "medium" } } }, [ref]);
+  const defaults = effortGroup("Default effort");
+  const allowed = effortGroup("Allowed efforts");
+  assert.deepEqual(defaults.all("button").map((node) => node.textContent), ["Default", "low", "medium", "high", "max"]);
+  assert.equal(button("medium", defaults).getAttribute("aria-pressed"), "true");
+  assert.ok(allowed.all("button").every((node) => node.getAttribute("aria-pressed") === "true"));
+  assert.equal(button("Save").disabled, true);
+  await button("Default", defaults).click();
+  assert.equal(button("Default", defaults).getAttribute("aria-pressed"), "true");
+  assert.equal(button("medium", defaults).getAttribute("aria-pressed"), "false");
+  await submit();
+  assert.equal(puts[0][1].effort, null);
+  assert.deepEqual(puts[0][1].efforts, []);
+  await button("medium", allowed).click();
+  assert.equal(button("medium", allowed).getAttribute("aria-pressed"), "false");
+  await submit();
+  assert.deepEqual(puts[1][1].efforts, ["low", "high", "max"]);
+});
+
+test("restoring an allowed effort leaves the model editor clean", async () => {
+  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"]);
+  const chip = button("low", effortGroup("Allowed efforts"));
+  assert.equal(chip.getAttribute("aria-pressed"), "true");
+  await chip.click();
+  await flush();
+  assert.equal(chip.getAttribute("aria-pressed"), "false");
+  assert.equal(button("Save").disabled, false);
+  assert.equal(isPeekDirty(), true);
+  await chip.click();
+  await flush();
+  assert.equal(chip.getAttribute("aria-pressed"), "true");
+  assert.equal(button("Save").disabled, true);
+  assert.equal(isPeekDirty(), false);
+  assert.equal(await confirmDiscardChanges(), true);
+});
+
+test("choosing a default effort replaces the unavailable saved effort and removes its hint", async () => {
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  const ref = "openrouter/openai/gpt-x";
+  await mount(renderModels, { models: { [ref]: { effort: "legacy" } } }, [ref]);
+  const defaults = effortGroup("Default effort");
+  assert.match(panel().textContent, /Saved effort: legacy \(currently unavailable\)/);
+  await button("low", defaults).click();
+  assert.doesNotMatch(panel().textContent, /Saved effort: legacy/);
+  await submit();
+  assert.equal(puts[0][1].effort, "low");
 });
 
 test("toolset_form_saves_its_fields", async () => {
@@ -424,6 +506,8 @@ test("component pages: a catalog failure shows the notice and keeps the form usa
   document.body.replaceChildren(main);
   await renderModels(main, { config: modelConfig, rest: ["openrouter/openai/gpt-x"], refresh: async () => {}, notice: null });
   assert.match(document.body.textContent, /Could not load the component catalog: catalog down: 500/);
+  assert.deepEqual(effortGroup("Default effort").all("button").map((node) => node.textContent), ["Default"]);
+  assert.match(panel().textContent, /Used when an alias or turn does not choose an effort/);
   await type(control("Label"), "Sol 2");
   await submit();
   assert.equal(puts.length, 1);
@@ -732,7 +816,7 @@ test("entity_list_filters_and_groups_by_tag: name search retains matching tag se
 
 const splitFixture = (main, context, options = {}) => entityPage(main, context, {
   route: "entries", title: "Entries", newLabel: "+ New", singular: "entry",
-  items: { b: {}, a: {} }, emptyText: "No entries yet.", emptyAction: true,
+  items: { b: {}, a: {} }, emptyText: "No entries yet.",
   editor: async () => ({ body: el("p", {}, "Editor") }),
   ...options,
 });
@@ -1051,8 +1135,7 @@ test("model_editor_saves_both_prices_or_neither", async () => {
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { catalog });
   assert.equal(control("Input price").getAttribute("placeholder"), "2", "the price in effect shows through");
   assert.equal(control("Output price").getAttribute("placeholder"), "10");
-  await type(control("Input price"), "1");
-  await type(control("Input price"), "");
+  await type(control("Description"), "Keep the bundled price.");
   await submit();
   assert.equal(Object.hasOwn(puts[0][1], "price"), false);
   await type(control("Input price"), "1.5");
@@ -1071,8 +1154,7 @@ test("model_editor_offers_only_not_set_without_catalog_costs", async () => {
   const cost = control("Cost");
   assert.deepEqual(cost.children.map((option) => option.textContent), ["Not set"]);
   assert.equal(cost.disabled, true);
-  await type(control("Label"), "temporary");
-  await type(control("Label"), "");
+  await type(control("Label"), "Sol");
   await submit();
   assert.equal(puts[0][1].cost, "medium");
 });
@@ -1125,7 +1207,9 @@ test("refresh reports counts and per-connection errors after redrawing Models", 
     },
   });
   await button("Refresh list", main).fire("click");
-  assert.match(main.textContent, /List refreshed · Claude: 4 · secondary: timed out/);
+  const status = main.children.find((node) => node.getAttribute("role") === "status");
+  assert.match(status.textContent, /List refreshed · Claude Code: 4 · secondary: timed out/);
+  assert.ok(main.children.indexOf(status) < main.children.indexOf(withClass(main, "entity-split")[0]));
 });
 
 test("model editor offers reset for catalog models and delete for config-only models", async () => {
@@ -1139,13 +1223,23 @@ test("model editor offers reset for catalog models and delete for config-only mo
   await mount(renderModels, modelConfig, [ref], { catalog });
   await button("⋯").click();
   assert.ok(button("Delete", document.body));
+  await mount(renderModels, {}, [ref]);
+  assert.equal(buttonsNamed("⋯").length, 0);
 });
 
-test("model overlay keeps a Close panel button while its header is hidden", async () => {
-  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"]);
-  const close = document.body.all("button").find((node) => node.attributes["aria-label"] === "Close panel");
-  assert.ok(close, "the overlay can be closed by its button");
-  assert.equal(close.parent.hidden, false);
+test("model editor mounts in the detail pane with a label and mono reference", async () => {
+  const ref = "openrouter/openai/gpt-x";
+  const main = await mount(renderModels, modelConfig, [ref]);
+  const pane = detailPane(main);
+  assert.ok(pane.all("form")[0], "the editor form is inside .entity-detail-pane");
+  const header = withClass(pane, "editor-header")[0];
+  assert.equal(header.all("h2")[0].textContent, "Sol");
+  const badge = withClass(header, "model-ref")[0];
+  assert.ok(badge.className.split(" ").includes("mono"));
+  assert.equal(badge.textContent, ref);
+  assert.equal(button("Save", header).textContent, "Save");
+  assert.equal(button("⋯", header).textContent, "⋯");
+  assert.equal(withClass(document.body, "peek-backdrop").length, 0);
 });
 
 test("alias summary includes its compose effort", async () => {
@@ -1434,4 +1528,10 @@ test("alias default approval tracks the selected toolset and MCP status is optio
   } finally {
     api.mcpStatus = originalStatus;
   }
+});
+
+test("model rows keep a readable tooltip beside their id, effort range and cost", async () => {
+  const { modelRow } = await load("pages/models/model-row.js");
+  const row = modelRow({ model: "gpt-x", model_ref: "codex/gpt-x", efforts: ["none", "low", "high"], cost: 3 });
+  assert.equal(row.tooltip, "gpt-x · none–high · Cost: 3 of 5");
 });

@@ -15,10 +15,10 @@ export function tagColor(tag) {
   return { bg: `var(--tag-${slot}-bg)`, fg: `var(--tag-${slot}-fg)` };
 }
 
-/** Filter names in their original order by a case-insensitive substring. */
-export function searchNames(names, query) {
+/** Filter names in their original order by a case-insensitive substring of their searchable text. */
+export function searchNames(names, query, searchText = (name) => name) {
   const needle = query.toLowerCase();
-  return names.filter((name) => name.toLowerCase().includes(needle));
+  return names.filter((name) => searchText(name).toLowerCase().includes(needle));
 }
 
 export const TAG_SORT_KEY = Object.freeze({ NAME: "name", TAG: "tag" });

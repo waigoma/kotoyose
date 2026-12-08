@@ -6,9 +6,8 @@
 import { encodeSegment } from "../core/api.js";
 import { append, el } from "../core/dom.js";
 import { distinctTags, groupByTag, searchNames, sortNames, tagColor, UNTAGGED } from "../core/tag-view.js";
-import { card } from "./card.js";
 import { NEW, textInput, validateName } from "./form.js";
-import { compactRow, listRow } from "./list.js";
+import { compactRow } from "./list.js";
 import { pageHeader } from "./page.js";
 import { createDirtyTracker, openPeek } from "./peek.js";
 import { editorHeader, moreMenu } from "./settings-parts.js";
@@ -47,23 +46,19 @@ export function entityHash(route, name) {
  * @param {string} options.singular what one entry is called ("prompt"), for "No prompt named …"
  * @param {Record<string, object>} options.items the configuration collection
  * @param {boolean} [options.ordered] keep the order of `items` (the server's) instead of sorting by name
- * @param {boolean} [options.split] mount the editor inline beside the list (default true)
- * @param {boolean} [options.autoSelect] select the first visible entry on wide split pages (default true)
- * @param {string} options.listTitle list card heading
+ * @param {boolean} [options.autoSelect] select the first visible entry on wide pages (default true)
  * @param {string} [options.listLabel] accessible name of the list
+ * @param {(name: string, value: object) => string} [options.searchText] searchable text for an entry (defaults to its name)
  * @param {(value: object) => string} [options.groupBy] section label for each list entry
  * @param {string} options.emptyText
- * @param {boolean} [options.emptyAction] offer the create link in the empty state
- * @param {(name: string, value: object) => object} [options.row] row options including optional aside, dot, and tooltipExtra (a promise of additional tooltip text) for compact rows
+ * @param {(name: string, value: object) => object} [options.row] row options including optional secondary line, aside, dot, tooltip (defaults to the secondary line's text), and tooltipExtra (a promise of additional tooltip text) for compact rows
  * @param {Array<Node|null>} [options.notices] between the header and the list
  * @param {string|null} [options.tagKind] group entries by tags of this kind
  * @param {Record<string, string[]>|null} [options.tagsByName] those tags by entry name (null when they did not load)
- * @param {Node|null} [options.extra] after the list
+ * @param {Node|null} [options.extra] content between the notices and the panes
  * @param {Array<Node|null>} [options.headerActions] page header actions placed before the create link
  * @param {string} [options.newClass] classes of the header's create link (a primary button by default)
- * @param {Array<Node|null>} [options.listActions] actions below search or in the list card head
- * @param {Node|null} [options.listHead] column headings over the rows; a grouped list with one then drops the card's
- *   own title and count (each group heading carries its count)
+ * @param {Array<Node|null>} [options.listActions] actions below search
  * @param {object} [options.defaults] the value a new entry starts from
  * @param {boolean} [options.showLoading] for an existing entry, show a loading panel while `editor` resolves; a
  *   failure offers Retry
@@ -74,9 +69,10 @@ export function entityHash(route, name) {
  */
 export async function entityPage(main, context, options) {
   const {
-    route, title, subtitle, newLabel, singular, items = {}, listTitle, listLabel = `${title} list`, emptyText,
-    emptyAction = false, ordered = false, row = () => ({}), notices = [], tagKind = null, tagsByName = null, extra = null, headerActions = [],
-    split = true, autoSelect = true, listActions = [], listHead = null, groupBy = null, defaults = {}, showLoading = false, editor, newClass = "btn btn-primary",
+    route, title, subtitle, newLabel, singular, items = {}, listLabel = `${title} list`, emptyText,
+    ordered = false, row = () => ({}), notices = [], tagKind = null, tagsByName = null, extra = null, headerActions = [],
+    autoSelect = true, listActions = [], groupBy = null, defaults = {}, showLoading = false, editor, newClass = "btn btn-primary",
+    searchText = (name) => name,
   } = options;
   const selected = context.rest?.[0] || null;
   const names = ordered ? Object.keys(items) : sortNames(Object.keys(items));
@@ -88,9 +84,10 @@ export async function entityPage(main, context, options) {
     const key = JSON.stringify([section, name]);
     if (rowCache.has(key)) return rowCache.get(key);
     const props = { title: name, ...row(name, items[name] || {}), href: entityHash(route, name), selected: name === selected };
-    const tooltip = typeof props.sub === "string" ? props.sub : props.sub?.textContent ?? null;
-    const node = split ? compactRow({ ...props, tooltip }) : listRow(props);
-    if (split && props.tooltipExtra) {
+    const sub = props.sub ?? props.secondary;
+    const tooltip = props.tooltip ?? (typeof sub === "string" ? sub : sub?.textContent ?? null);
+    const node = compactRow({ ...props, tooltip });
+    if (props.tooltipExtra) {
       props.tooltipExtra.then((extra) => {
         if (extra) node.setAttribute("title", [tooltip, extra].filter(Boolean).join(" · "));
       });
@@ -100,7 +97,7 @@ export async function entityPage(main, context, options) {
   };
   const rows = (entries, section) => el("div", { class: "rows" }, entries.map((name) => rowFor(name, section)));
   const listBody = (visible) => {
-    if (!names.length) return emptyState(emptyText, split || emptyAction ? newLink("btn btn-sm") : null);
+    if (!names.length) return emptyState(emptyText, newLink("btn btn-sm"));
     if (!visible.length) return emptyState("No matches.");
     if (groupBy) {
       const groups = new Map();
@@ -120,32 +117,28 @@ export async function entityPage(main, context, options) {
     });
   };
   const query = searchQueries.get(route) ?? "";
-  const visible = searchNames(names, query);
+  const matchingNames = (query) => searchNames(names, query, (name) => searchText(name, items[name]));
+  const visible = matchingNames(query);
   const listSlot = el("div", { class: "entity-list" }, listBody(visible));
   const search = el("input", {
     class: "input entity-search", type: "search", value: query, "aria-label": `Search ${title}`,
-    placeholder: split ? `Search ${title.toLowerCase()}…` : null,
+    placeholder: `Search ${title.toLowerCase()}…`,
     oninput: () => {
       const next = search.value;
       searchQueries.set(route, next);
-      listSlot.replaceChildren(...[listBody(searchNames(names, next))].flat());
+      listSlot.replaceChildren(...[listBody(matchingNames(next))].flat());
     },
   });
-  const bare = Boolean(listHead && groupBy);
-  const detailPane = split ? el("section", { class: "entity-detail-pane" },
+  const detailPane = el("section", { class: "entity-detail-pane" },
     selected ? el("a", { class: "detail-back", href: back }, `← ${title}`) : null,
-    !selected && !names.length ? emptyState("Nothing here yet", newLink("btn btn-sm")) : null) : null;
-  const content = split
-    ? el("div", { class: selected ? "entity-split has-selection" : "entity-split" },
-      el("nav", { class: "entity-list-pane", "aria-label": listLabel }, search, listActions, listSlot), detailPane)
-    : card({
-      title: bare ? null : listTitle, count: bare ? null : names.length, actions: listActions,
-      ariaLabel: listLabel, flush: true,
-      body: [tagged ? search : null, names.length ? listHead : null, listSlot],
-    });
-  append(main, [pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }), notices, content, extra]);
+    !selected && !names.length ? emptyState("Nothing here yet", newLink("btn btn-sm")) : null);
+  const content = el("div", { class: selected ? "entity-split has-selection" : "entity-split" },
+    el("nav", { class: "entity-list-pane", "aria-label": listLabel }, search, listActions, listSlot), detailPane);
+  main.classList.add("main--split");
+  extra?.classList?.add("entity-split-extra");
+  append(main, [pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }), notices, extra, content]);
   if (!selected) {
-    if (split && autoSelect && visible.length && typeof matchMedia === "function" && matchMedia("(min-width: 960px)").matches) {
+    if (autoSelect && visible.length && typeof matchMedia === "function" && matchMedia("(min-width: 960px)").matches) {
       const first = listSlot.querySelector("a");
       location.replace(first.getAttribute("href"));
     }
@@ -188,6 +181,7 @@ export async function entityPage(main, context, options) {
  * navigates or a delete releases it first, so leaving does not ask to discard.
  * @param {object} options
  * @param {string|null} options.name the saved name; null for a new entry
+ * @param {string} [options.title] display title for a saved entry with a separate identifier
  * @param {string} [options.nameLabel] label for the entity identifier
  * @param {typeof validateName} [options.validate] validator for the entity identifier
  * @param {boolean} [options.renamable] an existing entry's Name can be edited (rename on save)
@@ -213,7 +207,7 @@ export async function entityPage(main, context, options) {
  *   status: HTMLElement, nameInput: HTMLInputElement, sync: () => void }}
  */
 export function entityForm({
-  name, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = nameLabel, sections, lead = [], notice: flash = null,
+  name, title, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = nameLabel, sections, lead = [], notice: flash = null,
   isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
   header = null, menuItems = [],
 }) {
@@ -241,7 +235,7 @@ export function entityForm({
   };
   tracker.onChange(sync);
   const setBusy = (value) => { busy = value; sync(); };
-  const nameSlot = el("div", {}, isNew ? nameInput : el("h2", { class: "editor-name mono" }, name));
+  const nameSlot = el("div", {}, isNew ? nameInput : el("h2", { class: title == null ? "editor-name mono" : "editor-name" }, title ?? name));
   const actions = [...menuItems];
   if (renamable && !isNew) actions.unshift({
     label: "Rename",

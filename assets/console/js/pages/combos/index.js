@@ -120,7 +120,6 @@ export async function renderCombos(main, context) {
     newLabel: "New combo",
     singular: "combo",
     items: config.pools || {},
-    listTitle: "All combos",
     emptyText: "No combos yet. Create one to chain models with a fallback order.",
     row: (_name, value) => comboRow(value, catalog),
     notices: [catalogNotice(error)],
