@@ -144,6 +144,7 @@ export const text = {
   overviewInstalledUpdate: "Restart to finish applying the installed update.",
   overviewEnrollDetail: "Enroll this child to connect to a host and run turns.",
   overviewConnectionDetail: "Open Connection to review this child’s link to the host.",
+  loginTerminalHint: "Log in with this CLI in a terminal on this machine, then Check.",
   checkingLogin: "Checking…",
   checkAll: "Check all",
   noProviders: "No providers found.",

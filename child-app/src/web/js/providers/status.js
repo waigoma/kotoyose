@@ -22,10 +22,18 @@ export function providerBadge({ offer, unavailable, cliAvailable, checkLogin }, 
 
 const loginAttention = new Set(['login_required', 'failed']);
 
+export function loginNeedsAttention(row, state) {
+  return row.checkLogin && loginAttention.has(state);
+}
+
+export function needsAttention(row, state) {
+  const { offer, unavailable } = row;
+  return !unavailable && (loginNeedsAttention(row, state)
+    || Boolean(offer && !offer.is_native && offer.status !== 'approved'));
+}
+
 export function providerGroup(row, state) {
-  const { offer, cliAvailable, checkLogin } = row;
-  if (loginAttention.has(state) || (offer && !offer.is_native && offer.status !== 'approved')) {
-    return 'needsAttention';
-  }
+  const { cliAvailable, checkLogin } = row;
+  if (needsAttention(row, state)) return 'needsAttention';
   return cliAvailable && (!checkLogin || state === 'logged_in') ? 'providerReady' : 'providerNotSetUp';
 }

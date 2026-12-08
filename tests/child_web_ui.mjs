@@ -156,9 +156,10 @@ test('closed_session_disables_every_control', async () => {
   let open = true;
   const ui = await browser(({ path }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
-    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/components') return [200, component];
     if (path === '/api/status') return open ? [200, status] : [401, {}];
     if (path === '/api/policy') return [200, policyRead({ ...emptyPolicy, workspace_roots: ['/workspace'] })];
+    if (path === '/api/login/status/claude') return [200, { state: 'logged_in' }];
     assert.fail(path);
   });
   await flush();
@@ -166,9 +167,12 @@ test('closed_session_disables_every_control', async () => {
   await flush();
   const get = (id) => ui.elements.get(id);
   get('account-button').onclick();
+  const button = ui.providerButton('Claude');
+  assert.equal(button.disabled, false);
   open = false;
   await ui.intervals.values().next().value.callback();
   assert.equal(ui.visible('closed'), true);
+  assert.equal(button.disabled, true);
   assert.equal(ui.visible('account-menu'), false);
   assert.equal(ui.intervals.size, 0);
   for (const id of ['sidebar', 'overview', 'providers', 'settings']) {
@@ -1269,7 +1273,7 @@ test('overview offers to restart after an installed update without a deferred do
   assert.ok(ui.requests.some(({ path }) => path === '/api/action'));
 });
 
-async function providerLayoutFixture() {
+async function providerLayoutFixture({ pending = false } = {}) {
   const providers = [
     component.providers[0],
     { ...component.providers[0], id: 'codex', name: 'Codex' },
@@ -1282,6 +1286,9 @@ async function providerLayoutFixture() {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') return [200, status];
     if (path === '/api/policy') return [200, policyRead()];
+    if (pending && path === '/api/provider-declarations') return [200, { offers: [{
+      id: 'example-build', display_name: 'Example Build', sha256: 'ab'.repeat(32), capability: 'read', status: 'pending',
+    }] }];
     if (path === '/api/components') return [200, { providers, installed }];
     if (path === '/api/login/status/claude') return [200, { state: 'logged_in' }];
     assert.equal(path, '/api/login/status/codex');
@@ -1293,12 +1300,13 @@ async function providerLayoutFixture() {
 }
 
 test('providers_grouped_by_attention_ready_not_set_up', async () => {
-  const ui = await providerLayoutFixture();
+  const ui = await providerLayoutFixture({ pending: true });
   const groups = ui.elements.get('provider-list').all('section');
   assert.deepEqual(groups.map((group) => [
     group.all('h2')[0].textContent,
     group.all('button').map((button) => button.all('span')[1].textContent),
-  ]), [['Needs attention', ['Codex']], ['Ready', ['Claude']], ['Not set up', ['Example']]]);
+  ]), [['Needs attention', ['Codex', 'Example Build']], ['Ready', ['Claude']], ['Not set up', ['Example']]]);
+  assert.equal(ui.elements.get('provider-attention-count').textContent, '2');
   assert.equal(ui.providerButton('Codex').getAttribute('aria-current'), 'true');
   assert.equal(ui.elements.get('component-rows').all('h2')[0].textContent, 'Codex');
 });
@@ -1308,10 +1316,13 @@ test('selecting_a_provider_shows_its_detail', async () => {
   const detail = ui.elements.get('component-rows');
   await ui.providerButton('Claude').fire('click');
   assert.equal(ui.providerButton('Codex').getAttribute('aria-current'), null);
-  assert.equal(ui.providerButton('Claude').getAttribute('aria-current'), 'true');
+  const current = ui.elements.get('provider-list').all('button')
+    .filter((button) => button.getAttribute('aria-current') === 'true');
+  assert.deepEqual(current, [ui.providerButton('Claude')]);
   assert.equal(globalThis.document.activeElement, ui.providerButton('Claude'));
   assert.deepEqual(detail.all('h2').map((heading) => heading.textContent), ['Claude']);
   assert.ok(findButton(detail, 'Re-login'));
+  assert.match(detail.textContent, /From the hostNo declarations have been offered/);
   assert.equal(findButton(detail, 'Log in'), undefined);
   await ui.showOverview();
   await ui.showProviders();

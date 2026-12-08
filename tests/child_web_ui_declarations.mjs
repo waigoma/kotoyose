@@ -462,7 +462,7 @@ for (const installed of [false, true]) test(`official install controls when CLI 
     assert.equal(install, undefined);
   } else {
     assert.equal(panel.tag, 'div');
-    assert.equal(install.closest('section').getAttribute('aria-label'), 'Install');
+    assert.equal(install.closest('section').all('h3')[0].textContent, 'Install');
     assert.match(install.className, /btn-primary/);
     assert.equal(reinstall, undefined);
     assert.equal(update, undefined);
@@ -1016,7 +1016,7 @@ test('detail_keeps_login_install_use_and_declaration_actions', async () => {
   await flush();
   await ui.showProviders();
   const detail = ui.elements.get('component-rows');
-  const section = (label) => detail.all('section').find((node) => node.getAttribute('aria-label') === label);
+  const section = (label) => detail.all('section').find((node) => node.all('h3')[0]?.textContent === label);
   const click = async (label, action) => {
     const button = findButton(section(label), action);
     assert.ok(button && !button.disabled, action);

@@ -6,7 +6,7 @@ import { dot, statusChip } from '../console/components/badge.js';
 import {
   loadingProviders, loginStates, matchesLogin, observeProviders, providers, providersWithLoginProblems, selectProvider,
 } from '../providers/store.js';
-import { loginBadges, providerBadge } from '../providers/status.js';
+import { loginBadges, needsAttention, providerBadge } from '../providers/status.js';
 import { savedPolicy } from './workspace.js';
 
 function providerUse({ provider, offer }) {
@@ -61,8 +61,9 @@ export function renderOverviewProviders() {
   byId('overview-provider-empty').hidden = closed || Boolean(loadingProviders) || !hasSession() || providers.length > 0;
   byId('overview-check-all').disabled = closed || Boolean(loadingProviders) || !hasSession();
   const count = byId('provider-attention-count');
-  count.textContent = problems.length ? String(problems.length) : '';
-  count.hidden = !problems.length;
+  const attention = providers.filter((row) => needsAttention(row, loginStates.get(row.provider.id)?.state)).length;
+  count.textContent = attention ? String(attention) : '';
+  count.hidden = !attention;
   updateAttentionVisibility();
 }
 

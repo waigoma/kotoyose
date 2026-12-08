@@ -1,4 +1,6 @@
 import { text } from '../text.js';
+import { dot } from '../console/components/badge.js';
+import { loginBadges } from './status.js';
 import { button, element, field, message } from '../view.js';
 import { api, closed, operate } from '../session.js';
 import { checkProviderLogin, loginStates, observeProviders, setLoginState } from './store.js';
@@ -50,11 +52,10 @@ export function createLoginControls(cards, isLoading) {
       }
       return;
     }
-    const dot = element('span', view.state === 'logged_in' ? 'dot positive' : 'dot');
-    dot.setAttribute('aria-hidden', 'true');
+    const [tone] = Object.hasOwn(loginBadges, view.state) ? loginBadges[view.state] : [];
     const status = element('div', 'row-status');
     const statusLabel = view.state === 'unknown' && !card.cliAvailable ? text.loginUnavailable : loginStatusText[view.state];
-    status.append(dot, element('span', '', view.state === 'login_required' ? statusLabel : terminalHint || statusLabel));
+    status.append(dot(tone), element('span', '', view.state === 'login_required' ? statusLabel : terminalHint || statusLabel));
     const line = element('div', 'status-row');
     line.append(status);
     const signedInState = view.state === 'logged_in' || needsLogin;
@@ -68,8 +69,11 @@ export function createLoginControls(cards, isLoading) {
       line.append(card.cancelButton);
     }
     login.replaceChildren(line);
-    if (view.state === 'login_required' && terminalHint && !provider.local_login) {
-      login.append(element('p', 'hint', terminalHint));
+    if (view.state === 'login_required' && !provider.local_login) {
+      const guidance = provider.login;
+      const hint = guidance?.command?.length
+        ? text.loginInstructions(guidance.cli_name, guidance.command.join(' ')) : text.loginTerminalHint;
+      login.append(element('p', 'hint', terminalHint || hint));
     }
     if (view.state === 'failed') {
       if (view.message) login.append(element('p', 'hint', view.message));

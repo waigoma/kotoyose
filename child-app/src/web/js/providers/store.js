@@ -1,8 +1,8 @@
 import { api, closed } from '../session.js';
+import { loginNeedsAttention } from './status.js';
 
 const listeners = new Set();
 const checks = new Map();
-const loginProblems = new Set(['login_required', 'failed']);
 export const loginStates = new Map();
 export let components = {};
 export let declarations = { offers: [] };
@@ -80,7 +80,7 @@ function rebuildProviders() {
 }
 
 export function providersWithLoginProblems() {
-  return providers.filter(({ provider, checkLogin }) => checkLogin && loginProblems.has(loginStates.get(provider.id)?.state));
+  return providers.filter((row) => loginNeedsAttention(row, loginStates.get(row.provider.id)?.state));
 }
 
 export function setLoginState(id, view) {

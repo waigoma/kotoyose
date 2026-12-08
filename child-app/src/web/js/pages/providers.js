@@ -11,7 +11,7 @@ import { renderDeclarationCard } from '../providers/declaration-card.js';
 import { createLoginControls } from '../providers/login.js';
 import { renderCatalogDetail } from '../providers/detail.js';
 import { renderProviderList, unavailableGroup } from '../providers/list.js';
-import { providerGroup } from '../providers/status.js';
+import { needsAttention } from '../providers/status.js';
 
 import {
   checkProviderLogin, components, declarations, loadDeclarations, loadingProviders,
@@ -92,10 +92,11 @@ function renderSelection(requestedFocus) {
   const rows = providers.filter((row) => !row.unavailable);
   const cards = new Map([...providerCards.values(), ...declarationCards.values()]
     .map((entry) => [entry.provider.id, entry.row]));
+  if (closed) for (const button of listButtons.values()) button.disabled = true;
   const active = document.activeElement;
   const focused = [...listButtons].find(([, button]) => button === active)?.[0];
   if (!cards.has(defaultProvider)) defaultProvider = undefined;
-  const attention = rows.find((row) => providerGroup(row, loginStates.get(row.provider.id)?.state) === 'needsAttention');
+  const attention = rows.find((row) => needsAttention(row, loginStates.get(row.provider.id)?.state));
   const fallback = defaultProvider ?? attention?.provider.id ?? rows[0]?.provider.id;
   shownProvider = cards.has(selectedProvider) ? selectedProvider : fallback;
   // Let the initial checks inform the default, then preserve it across refreshes.
@@ -171,8 +172,6 @@ function renderHostDeclarations() {
     note.setAttribute('role', 'status');
     note.setAttribute('data-error', '');
     host.append(note);
-  } else if (!declarations.offers.length) {
-    host.append(element('p', 'hint', text.noDeclarations));
   }
 }
 

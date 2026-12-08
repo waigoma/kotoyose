@@ -199,7 +199,7 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 
 .provider-card .card-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .provider-card .provider-heading { margin-right: auto; }
-.provider-card .card-body.form { gap: 12px; }
+.provider-card .card-body.form { gap: 10px; }
 .provider-card .status-row { display: flex; align-items: center; gap: 8px; }
 .provider-card .row-status { flex: 1; min-width: 0; }
 .provider-card .declaration-cli-status { display: flex; gap: 8px; flex-wrap: wrap; }

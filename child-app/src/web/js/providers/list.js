@@ -28,7 +28,6 @@ export function renderProviderList(rows, loginStates, selected, select) {
   for (const [group, items] of Object.entries(groups)) {
     if (!items.length) continue;
     const section = element('section', 'provider-list-group');
-    section.setAttribute('aria-label', text[group]);
     section.append(element('h2', 'provider-list-heading', text[group]));
     for (const { row, state } of items) {
       const [tone, label] = providerBadge(row, state);

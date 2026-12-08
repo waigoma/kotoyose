@@ -36,6 +36,9 @@ try {
     const detail = page.locator("#component-rows article");
     await detail.getByRole("heading", { name: "Claude" }).waitFor();
     assert.equal(await selectedProvider.textContent(), "ClaudeLogin expired");
+    await detail.getByText("Sign in with the official Claude Code CLI using claude auth login.", { exact: true }).waitFor();
+    assert.equal(await selectedProvider.locator(".dot.warning").count(), 1);
+    assert.equal(await detail.locator(".dot.warning").count(), 1);
     assert.ok(await selectedProvider.evaluate((row) => document.activeElement === row));
     await selectedProvider.press("Enter");
     await detail.getByRole("heading", { name: "Claude" }).waitFor();

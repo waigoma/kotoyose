@@ -3,7 +3,6 @@ import { checkBox, element } from '../view.js';
 
 export function detailSection(label, ...nodes) {
   const section = element('section', 'provider-detail-section');
-  section.setAttribute('aria-label', label);
   const body = element('div', 'form');
   body.append(...nodes);
   section.append(element('h3', 'card-title', label), body);
@@ -26,7 +25,10 @@ export function renderCatalogDetail({ provider, probe, cliAvailable }, { login, 
   const mark = element('span', `provider-mark is-${provider.tone}`, provider.initial);
   mark.setAttribute('aria-hidden', 'true');
   const title = element('div', 'provider-title');
-  title.append(element('h2', 'card-title', provider.name), element('span', 'row-sub mono', provider.driver));
+  const nameHeading = element('h2', 'card-title', provider.name);
+  nameHeading.id = 'provider-detail-title';
+  row.setAttribute('aria-labelledby', nameHeading.id);
+  title.append(nameHeading, element('span', 'row-sub mono', provider.driver));
   const heading = element('div', 'provider-heading');
   heading.append(mark, title);
   const header = element('div', 'card-head');
@@ -56,6 +58,7 @@ export function renderCatalogDetail({ provider, probe, cliAvailable }, { login, 
     detailSection(text.providerLogin, loginPanel).section,
     detailSection(text.providerInstall, runtime).section,
     detailSection(text.providerOnChild, checks, availability).section,
+    detailSection(text.providerFromHost, element('p', 'hint', text.noDeclarations)).section,
   );
   row.append(header, body);
   const card = {

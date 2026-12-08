@@ -76,7 +76,10 @@ function renderDeclarationPrimary(entry, offer, { loginStates }) {
   const needsInstallerApproval = offer.is_native && offer.status !== 'approved'
     && ['official', 'pinned'].includes(source);
   const approvalStep = needsInstallerApproval ? declarationApprovalStep(offer) : step;
-  const target = approvalStep?.startsWith('review') ? entry.hostSection
+  const reviewing = approvalStep?.startsWith('review');
+  entry.hostState.textContent = offer.status === 'approved' ? text.providerApproved
+    : reviewing ? text.providerApproval : text.providerOffered;
+  const target = reviewing ? entry.hostSection
     : ({ login: entry.loginSection, use: entry.onChildSection })[step] ?? entry.installSection;
   if (entry.primary.parentElement !== target) target.prepend(entry.stepHint, primary);
   const enabled = savedPolicy?.adapters.includes(provider.driver) ?? false;
@@ -313,7 +316,10 @@ export function renderDeclarationCard(offer, payload, previous, provider, { logi
   const mark = element('span', 'provider-mark is-cli', (offer.display_name || offer.id || '?').slice(0, 1).toUpperCase());
   mark.setAttribute('aria-hidden', 'true');
   const title = element('div', 'provider-title');
-  title.append(element('h2', 'card-title', offer.display_name || offer.id || ''), element('span', 'row-sub mono', offer.driver || offer.id || ''));
+  const nameHeading = element('h2', 'card-title', offer.display_name || offer.id || '');
+  nameHeading.id = 'provider-detail-title';
+  card.setAttribute('aria-labelledby', nameHeading.id);
+  title.append(nameHeading, element('span', 'row-sub mono', offer.driver || offer.id || ''));
   const heading = element('div', 'provider-heading');
   heading.append(mark, title);
   const header = element('div', 'card-head');
@@ -358,11 +364,12 @@ export function renderDeclarationCard(offer, payload, previous, provider, { logi
   const actions = element('fieldset', 'form');
   const capabilityActions = element('div', 'actions');
   const hostStatus = element('div', 'status-row');
-  hostStatus.append(textLine('p', 'row-status', offer.status === 'approved' ? text.providerApproved : text.providerApproval));
+  const hostState = textLine('p', 'row-status', previous?.hostState?.textContent);
+  hostStatus.append(hostState);
   const cli = element('fieldset', 'form');
   const source = declarationSource(offer, previous?.customPathDraft);
   const entry = Object.assign(previous ?? {}, {
-    provider, offer, operation, actions, primary, cli, details, confirming, source, declaration: true,
+    provider, offer, operation, actions, primary, cli, details, confirming, source, hostState, declaration: true,
   });
   const endpoint = `provider-declarations/${offer.id}`;
   const getCurrent = () => reloadDeclaration.current(offer.id);
