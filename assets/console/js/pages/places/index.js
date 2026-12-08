@@ -3,6 +3,7 @@
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
+import { descriptionField } from "../../components/settings-parts.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
 import { field, selectInput, textInput, fieldGroup } from "../../components/form.js";
 import { usedBySection } from "../../components/used-by.js";
@@ -59,15 +60,15 @@ export async function renderPlaces(main, context) {
       const cwd = textInput(value.cwd ?? "", { "aria-label": "Working directory", placeholder: "/path/to/folder" });
       const catalogPlace = isNew ? null : catalogPlaces.get(name) || null;
       const roots = rootsEditor({ place: isNew ? null : name, browse: catalogPlace?.browse ?? null, on: value.on, value: value.roots || [] });
-      const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
+      const description = descriptionField(value.description);
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
+        header: { description },
         sections: [
           field("Machine", machine, { hint: hint("Host runs on this machine; a Child runs on that enrolled machine.") }),
           isolationField,
           field("Working directory", cwd),
           fieldGroup("Roots", roots.node, { hint: hint("The folders sessions here may use. Empty leaves the folder unlimited by the place.") }),
-          field("Description", description),
           isNew ? null : usedBySection(composeUsers(catalog, "place", name), { singular: "place", who: "compose alias" }),
         ],
         notice: context.notice,

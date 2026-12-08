@@ -49,7 +49,7 @@
 }
 .mcp-sub { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .mcp-row-error { color: var(--warning); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kv-reference { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 8px; min-width: 0; }
+.kv-reference { display: grid; grid-template-columns: min(112px, 50%) minmax(0, 1fr); gap: 8px; min-width: 0; }
 .kv-reference[hidden] { display: none; }
 
 /* ── models list (pages/models/model-row.js): fixed columns so each fact lines up down the list ── */

@@ -24,3 +24,91 @@ test("child app inlines the console stylesheets in import order", () => {
   const included = [...web.matchAll(/include_str!\("\.\.\/\.\.\/assets\/console\/([^"]+\.css)"\)/g)].map((match) => match[1]);
   assert.deepEqual(included, imports);
 });
+
+const base = readFileSync(new URL("../assets/console/css/base.css", import.meta.url), "utf8");
+const components = readFileSync(new URL("../assets/console/css/components.css", import.meta.url), "utf8");
+
+function rule(css, selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = css.match(new RegExp(`^\\s*${escaped}\\s*\\{([^}]+)\\}`, "m"));
+  assert.ok(match, `Missing CSS rule for ${selector}`);
+  return match[1];
+}
+
+test("only overlay peek bodies contain overscroll", () => {
+  const containingRules = [...components.matchAll(/^([^{}\n]+)\s*\{[^{}]*overscroll-behavior:\s*contain;[^{}]*\}/gm)];
+  const peekSelectors = containingRules.map((match) => match[1].trim()).filter((selector) => selector.includes(".peek-body"));
+  assert.deepEqual(peekSelectors, [".peek-root:not(.is-inline) .peek-body"]);
+});
+
+test("split lists truncate names and preserve the muted 12px aside", () => {
+  assert.match(rule(base, ".entity-list-pane"), /overflow-x: hidden;/);
+  const title = rule(components, ".list-row.compact .row-title");
+  assert.match(title, /text-overflow: ellipsis;/);
+  assert.match(title, /white-space: nowrap;/);
+  const aside = rule(components, ".compact-aside");
+  assert.match(aside, /font-size: 12px;/);
+  assert.match(aside, /color: var\(--text-3\);/);
+  assert.match(aside, /flex-shrink: 0;/);
+});
+
+test("split editors get wider starting at 1600px", () => {
+  assert.match(rule(base, ".main"), /max-width: 1240px;/);
+  assert.match(rule(base, ".entity-split"), /grid-template-columns: 240px minmax\(0, 760px\);/);
+  const wide = base.match(/@media\s*\(min-width:\s*1600px\)\s*\{([\s\S]*?)^\}/m)?.[1] ?? "";
+  assert.match(rule(wide, ".main"), /max-width: 1480px;/);
+  assert.match(rule(wide, ".entity-split"), /grid-template-columns: 280px minmax\(0, 1120px\);/);
+});
+
+test("editor inputs and property rows use the shared 32px height", () => {
+  assert.match(rule(components, ".input"), /height: 32px;/);
+  assert.match(rule(components, ".prop-rows"), /row-gap: 14px;/);
+  assert.match(rule(components, ".prop-label,\n.prop-value"), /min-height: 32px;/);
+});
+
+test("editor item lists and MCP tools use the same row and description spacing", () => {
+  assert.match(rule(components, ".item-list,\n.mcp-tool-list"), /gap: 4px;/);
+  assert.match(rule(components, ".settings-item-row"), /padding-block: 6px;/);
+  const description = rule(components, ".settings-item-description");
+  assert.match(description, /margin-top: 2px;/);
+  assert.match(description, /font-size: 12px;/);
+  assert.match(description, /line-height: 18px;/);
+  assert.match(description, /color: var\(--text-3\);/);
+});
+
+test("picker buttons keep long labels on one line with an ellipsis", () => {
+  const picker = rule(components, ".picker-button");
+  assert.match(picker, /min-width: 0;/);
+  assert.match(picker, /white-space: nowrap;/);
+  assert.match(rule(components, ".picker-button-label"), /text-overflow: ellipsis;/);
+});
+
+test("menus opened from the editor stack above the overlay peek and below confirm dialogs", () => {
+  const zIndex = (selector) => Number(rule(components, selector).match(/z-index:\s*(\d+);/)?.[1]);
+  const peek = zIndex(".peek-root");
+  const menu = zIndex(".search-menu");
+  const confirm = zIndex(".confirm-dialog-root");
+  assert.ok(menu > peek, `search menu (${menu}) above the overlay peek (${peek})`);
+  assert.ok(menu < confirm, `search menu (${menu}) below confirm dialogs (${confirm})`);
+});
+
+test("the folder popover is declared once and cannot be wider than its picker", () => {
+  assert.equal(components.match(/^\.path-picker-popover\s*\{/gm)?.length, 1);
+  const popover = rule(components, ".path-picker-popover");
+  assert.match(popover, /min-width: min\(20rem, 100%\);/);
+  assert.match(popover, /align-items: stretch;/);
+  assert.doesNotMatch(rule(components, ".peek-body"), /overflow: visible/);
+});
+
+test("Browse and Remove buttons share the 32px control height", () => {
+  assert.match(rule(components, ".path-picker > .inline-form > .btn,\n.path-picker-row > .btn"), /height: 32px;/);
+});
+
+test("the editor description shows the accent ring on focus and only a hairline on hover", () => {
+  assert.match(rule(components, ".editor-header > .editor-description:hover"), /box-shadow: 0 0 0 1px var\(--hairline\);/);
+  assert.match(rule(components, ".editor-header > .editor-description:focus"), /box-shadow: 0 0 0 1px var\(--accent\);/);
+});
+
+test("the MCP tools toggle sits at its label's width, not the card's", () => {
+  assert.match(rule(components, ".probe-toggle"), /align-self: flex-start;/);
+});

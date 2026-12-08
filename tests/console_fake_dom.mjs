@@ -51,3 +51,12 @@ test("replaceWith without this still swaps the node out", () => {
   assert.deepEqual(tags(parent), ["a", "b", "x"]);
   assert.equal(nodes[2].parent, null);
 });
+
+test("setRangeText replaces the selected text and moves the caret to the end", () => {
+  const textarea = new FakeElement("textarea");
+  textarea.value = "xoldy";
+  textarea.setRangeText("a b", 1, 4, "end");
+  assert.equal(textarea.value, "xa by");
+  assert.equal(textarea.selectionStart, 4);
+  assert.equal(textarea.selectionEnd, 4);
+});

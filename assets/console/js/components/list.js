@@ -14,7 +14,7 @@ export function compactRow({ title, href, selected = false, aside = null, dot = 
     ? [statusDot(dot.tone), el("span", { class: "sr-only" }, dot.label)]
     : dot;
   return el("a", { class: "list-row compact", href, "aria-current": selected ? "page" : null, title: tooltip },
-    status, el("span", { class: "row-title" }, title),
+    status, el("span", { class: "row-title", title: title instanceof Node ? title.textContent : title }, title),
     aside == null ? null : el("span", { class: "compact-aside" }, aside));
 }
 

@@ -20,6 +20,8 @@ const { renderPrompts } = await load("pages/prompts/index.js");
 const { renderSkills, validateSkillPath, sortSkillFiles } = await load("pages/skills/index.js");
 const { renderMcps, checkResult, directKeys, movableKeys, mcpFields } = await load("pages/mcps/index.js");
 const { resetMcpStatusStore, relativeTime, staleNames, AUTO_CHECK_AFTER_MS } = await load("pages/mcps/status.js");
+const { renderToolsets } = await load("pages/toolsets/index.js");
+const { renderAliases } = await load("pages/aliases/index.js");
 
 const original = { ...api };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -165,7 +167,11 @@ test("managed prompt: memory warning, content save with dirty tracking, used-by 
   const view = panel();
   assert.match(view.textContent, /Content is kept in memory only — configure PostgreSQL to persist it\./);
   assert.deepEqual(view.all("a").map((link) => link.attributes.href), ["#/aliases/reviewer", "#/aliases/writer"]);
-  const save = button("Save changes");
+  const header = view.all("form")[0].children[0];
+  assert.equal(header.className, "editor-header");
+  assert.match(header.textContent, /notesManaged/);
+  const save = button("Save", header);
+  assert.ok(!view.all("div").some((node) => node.className === "form-actions"));
   assert.equal(save.disabled, true, "nothing to save yet");
   const content = input("Content");
   assert.equal(content.value, "Be brief.");
@@ -196,6 +202,8 @@ test("prompt description and rename go through the CRUD and rename APIs", async 
   assert.deepEqual(refreshes, [{ notice: "Saved." }]);
 
   await mount(renderPrompts, promptConfig, ["notes"]);
+  await button("⋯").click();
+  await button("Rename", document.body).click();
   await type(input("Name"), "house-notes");
   await type(input("Description"), "");
   await submit();
@@ -254,7 +262,7 @@ test("an unreadable skill file is read-only on its own; the other files stay edi
   await rows.find((row) => row.textContent.startsWith("bin/blob.dat")).fire("click");
   assert.equal(input("Content").hidden, true);
   assert.match(view.textContent, /Cannot edit bin\/blob\.dat here: file is not UTF-8 text/);
-  assert.equal(button("Save changes").disabled, true, "an unreadable file is never dirty");
+  assert.equal(button("Save").disabled, true, "an unreadable file is never dirty");
 });
 
 test("a binary skill file is listed as binary, shown as information, not editable, but deletable", async () => {
@@ -275,7 +283,7 @@ test("a binary skill file is listed as binary, shown as information, not editabl
   assert.equal(input("Content").hidden, true, "a binary file has no editor");
   assert.match(view.textContent, /Binary file · 28 KiB/);
   assert.doesNotMatch(view.textContent, /Cannot edit/, "binary is information, not an error");
-  assert.equal(button("Save changes").disabled, true, "a binary file is never dirty");
+  assert.equal(button("Save").disabled, true, "a binary file is never dirty");
   const remove = button("Delete file");
   assert.equal(remove.disabled, false, "a binary file can be deleted");
   await remove.fire("click");
@@ -325,6 +333,44 @@ test("new prompt is managed by default, or linked when a path is given", async (
   await type(input("Name"), "new");
   await submit();
   assert.equal(puts.length, 2, "the reserved name is rejected");
+});
+
+test("new Prompts and Skills suggest the tags already in use", async () => {
+  reset();
+  api.tags = async () => ({ tags: { prompt: { "old-prompt": ["docs", "ops"] }, skill: { "old-skill": ["review"] } } });
+  for (const [render, label] of [[renderSkills, "review"], [renderPrompts, "docs"]]) {
+    await mount(render, {}, ["new"]);
+    const header = panel().all("form")[0].children[0];
+    await button("+ Tags", header).click();
+    const options = header.all("option").map((node) => node.attributes.value);
+    assert.ok(options.includes(label), `${label} is suggested`);
+  }
+});
+
+test("new Skills and Prompts save header tags after the entity", async () => {
+  reset();
+  const writes = [];
+  api.putSkill = async (...args) => writes.push(["skill", ...args]);
+  api.putPrompt = async (...args) => writes.push(["prompt", ...args]);
+  api.tags = async () => ({ tags: {} });
+  api.putTags = async (...args) => { writes.push(["tags", ...args]); return { tags: args[2] }; };
+  for (const [kind, render] of [["skill", renderSkills], ["prompt", renderPrompts]]) {
+    await mount(render, {}, ["new"]);
+    const header = panel().all("form")[0].children[0];
+    button("Create", header);
+    await type(input("Name", header), "fresh");
+    await type(input("Content"), "# Fresh");
+    const add = button("+ Tags", header);
+    assert.match(add.className, /tag-add--empty/);
+    await add.click();
+    await type(input("New tag", header), "docs");
+    await input("New tag", header).fire("keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
+    await submit();
+    assert.deepEqual(writes.splice(0), [
+      [kind, "fresh", { description: null, content: "# Fresh" }],
+      ["tags", kind, "fresh", ["docs"]],
+    ]);
+  }
 });
 
 test("skill paths are checked like the server does", () => {
@@ -907,6 +953,16 @@ test("mcp check fills the tools card for a new server", async () => {
   assert.match(panel().textContent, /get_file.*Read a file/s);
 });
 
+test("a new MCP server shows Unsaved from typed fields before Command is filled", async () => {
+  reset();
+  api.secrets = async () => ({ secrets: [] });
+  await mount(renderMcps, mcpConfig, ["new"]);
+  const unsaved = panel().all("span").find((node) => node.className === "unsaved");
+  assert.equal(unsaved.hidden, true);
+  await type(input("Name"), "fresh");
+  assert.equal(unsaved.hidden, false, "typing a name marks the draft as unsaved");
+});
+
 test("mcp header status line shows state text", async () => {
   reset();
   api.mcpStatus = async () => statusPayload({ remote: { state: "connected", tool_count: 1 } });
@@ -914,3 +970,153 @@ test("mcp header status line shows state text", async () => {
   assert.match(panel().textContent, /Connected/);
   button("Check again");
 });
+
+test("mcp tools card shows ten tools, toggles to all, and a search shows every match without the toggle", async () => {
+  reset();
+  const tools = Array.from({ length: 48 }, (_, index) => ({ name: `tool_${index}`, description: index === 30 ? "Needle" : "" }));
+  api.mcpStatus = async () => statusPayload({ remote: { state: "connected", tool_count: 48, tools } });
+  await mount(renderMcps, mcpConfig, ["remote"]);
+  const card = () => panel().all("section").find((node) => node.getAttribute("aria-label") === "Tools for remote");
+  const rowCount = () => card().all("div").filter((node) => node.className === "settings-item-row").length;
+  const toggle = () => card().all("button").find((node) => /^Show (all|fewer)/.test(node.textContent));
+  assert.equal(rowCount(), 10);
+  assert.equal(button("Show all 48 tools", card()).hidden, false);
+  assert.doesNotMatch(card().textContent, /not available yet/);
+  await button("Show all 48 tools", card()).fire("click");
+  assert.equal(rowCount(), 48);
+  await button("Show fewer", card()).fire("click");
+  assert.equal(rowCount(), 10);
+  await type(input("Search tools", card()), "needle");
+  assert.equal(rowCount(), 1);
+  assert.equal(toggle().hidden, true);
+  await type(input("Search tools", card()), "");
+  assert.equal(rowCount(), 10);
+  assert.equal(toggle().hidden, false);
+});
+
+async function mountLibraryPage(render, config, rest, catalog = {}) {
+  destroyPeek();
+  api.componentsCatalog = async () => catalog;
+  api.children = async () => ({ children: [] });
+  api.models = async () => ({ models: config.models || {} });
+  const main = el("main");
+  document.body.replaceChildren(main);
+  await render(main, { config, rest, refresh: async () => {}, notice: null });
+  return main;
+}
+
+test("toolset: the handoff fields sit inside Advanced after Skills reach it as", async () => {
+  reset();
+  await mountLibraryPage(renderToolsets, {
+    prompts: {}, mcps: {}, skills: {}, aliases: {},
+    toolsets: { dev: { description: "Dev tools", prompts: [], mcps: [], skills: [], delegates: [], approval: "ask-all", skills_mode: "inline" } },
+  }, ["dev"]);
+  const advanced = panel().all("details").find((node) => node.all("summary")[0]?.textContent === "Advanced");
+  assert.ok(advanced, "Advanced is a details element");
+  const handoff = advanced.all("section").find((node) => node.getAttribute("aria-label") === "When it hands work off");
+  assert.ok(handoff, "the handoff section is inside Advanced");
+  assert.ok(advanced.all("h3").some((node) => node.textContent === "When it hands work off"));
+  assert.equal(panel().all("h3").filter((node) => node.textContent === "When it hands work off").length, 1);
+  assert.ok(advanced.textContent.indexOf("Skills reach it as") < advanced.textContent.indexOf("When it hands work off"));
+});
+
+test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; Browse opens a folder popover", async () => {
+  reset();
+  api.browse = async (path) => ({ current: path || "/work", parent: null, directories: [{ name: "api", path: "/work/api", is_dir: true }], files: [] });
+  const config = {
+    connections: { "claude-cli": { driver: "claude", provider: "claude" } },
+    models: {}, toolsets: {}, places: { home: { on: "host", cwd: "/work", roots: ["/work"] } },
+    prompts: {}, skills: {}, mcps: {}, pools: {},
+    aliases: { plain: { connection: "claude-cli", model: "m", place: "local", cwd: "" } },
+  };
+  const main = await mountLibraryPage(renderAliases, config, ["plain"], {
+    places: [{ name: "home", on: "host" }], toolsets: [], surfaces: [], approval_modes: [], effort_steps: {},
+  });
+  const advanced = panel().all("details").find((node) => node.all("summary")[0]?.textContent === "Advanced");
+  assert.match(advanced.textContent, /Skills mode/);
+  const whatItUses = panel().all("section").find((node) => node.all("h3")[0]?.textContent === "What it can use");
+  assert.doesNotMatch(whatItUses.textContent, /Skills mode/);
+
+  const rows = panel().all("div").filter((node) => node.className === "inline-row");
+  assert.equal(rows.length, 2, "Model and Runs on are one row each");
+  const [model, runsOn] = rows;
+  assert.ok(model.all("button").find((node) => node.getAttribute("aria-label") === "Connection"), "connection picker");
+  assert.ok(model.all("input").find((node) => node.getAttribute("aria-label") === "Model"), "model input");
+  assert.ok(runsOn.all("button").find((node) => node.getAttribute("aria-label") === "Place"), "place picker");
+  const folder = runsOn.all("input").find((node) => node.getAttribute("aria-label") === "Working directory");
+  assert.ok(folder, "the folder input keeps its accessible name");
+  assert.equal(folder.getAttribute("placeholder"), "Working directory");
+  assert.equal(panel().all("span").some((node) => node.className === "field-label" && node.textContent === "Working directory"), false);
+
+  const browse = button("Browse server paths for Working directory", runsOn);
+  await browse.fire("click");
+  await flush();
+  const dialog = runsOn.all("section").find((node) => node.getAttribute("role") === "dialog");
+  assert.ok(dialog, "the folder browser is a dialog");
+  assert.equal(dialog.getAttribute("aria-label"), "Choose a folder");
+  assert.equal(dialog.hidden, false);
+  assert.equal(browse.getAttribute("aria-expanded"), "true");
+
+  let mainKeydowns = 0;
+  main.addEventListener("keydown", () => { mainKeydowns++; });
+  // Escape reaches the document first (capture), as it does in a browser, wherever focus is.
+  await document.fire("keydown", { key: "Escape", target: dialog, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(dialog.hidden, true);
+  assert.equal(browse.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, browse);
+  assert.equal(mainKeydowns, 0, "Escape does not reach the editor");
+
+  // With focus in the folder input, Escape still closes only the popover.
+  await browse.fire("click");
+  await flush();
+  assert.equal(dialog.hidden, false, "Browse… reopens the popover");
+  folder.focus();
+  await document.fire("keydown", { key: "Escape", target: folder, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(dialog.hidden, true, "Escape on the input closes the popover");
+  assert.equal(document.activeElement, browse);
+  assert.equal(mainKeydowns, 0, "Escape on the input does not reach the editor");
+
+  await browse.fire("click");
+  await flush();
+  await button("Choose this directory", dialog).fire("click");
+  assert.equal(folder.value, "/work");
+  assert.equal(dialog.hidden, true);
+  assert.equal(document.activeElement, browse);
+
+  // A press outside the picker closes the popover.
+  await browse.fire("click");
+  await flush();
+  assert.equal(dialog.hidden, false);
+  await document.fire("pointerdown", { target: document.body });
+  assert.equal(dialog.hidden, true, "an outside press closes the popover");
+
+  // An IME's Escape (isComposing) belongs to the input and leaves the popover open.
+  await browse.fire("click");
+  await flush();
+  await document.fire("keydown", { key: "Escape", isComposing: true, target: folder, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(dialog.hidden, false, "IME Escape does not close the popover");
+
+  // Focus has left the picker (Tab on to a later control): Escape still closes the popover.
+  await document.fire("keydown", { key: "Escape", target: main, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(dialog.hidden, true, "Escape after focus left the picker closes the popover");
+  assert.equal(document.activeElement, browse);
+
+  // A confirm dialog or the tag editor opened over the editor keeps its own Escape; the popover stays open.
+  await browse.fire("click");
+  await flush();
+  const confirmLayer = document.createElement("div");
+  confirmLayer.setAttribute("role", "alertdialog");
+  const cancel = document.createElement("button");
+  confirmLayer.append(cancel);
+  document.body.append(confirmLayer);
+  await document.fire("keydown", { key: "Escape", target: cancel, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(dialog.hidden, false, "Escape inside a confirm dialog is left to that dialog");
+  const tagLayer = document.createElement("div");
+  tagLayer.classList.add("tag-chips");
+  const draft = document.createElement("input");
+  tagLayer.append(draft);
+  document.body.append(tagLayer);
+  await document.fire("keydown", { key: "Escape", target: draft, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(dialog.hidden, false, "Escape in the tag editor is left to the tag editor");
+});
+

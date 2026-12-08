@@ -60,6 +60,8 @@ export class FakeElement {
     this.parent = null;
     this.text = "";
     this.value = "";
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
     this.hidden = false;
     this.disabled = false;
     this.checked = false;
@@ -167,6 +169,11 @@ export class FakeElement {
   removeAttribute(name) {
     delete this.attributes[name];
     if (name === "checked" || name === "hidden" || name === "disabled") this[name] = false;
+  }
+
+  setRangeText(text, start, end, selectionMode) {
+    this.value = this.value.slice(0, start) + text + this.value.slice(end);
+    if (selectionMode === "end") this.selectionStart = this.selectionEnd = start + text.length;
   }
 
   focus() { globalThis.document.activeElement = this; }

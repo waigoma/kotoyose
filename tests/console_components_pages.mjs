@@ -17,6 +17,7 @@ const { el } = await load("core/dom.js");
 const { entityPage, resetTagViews, SAVED } = await load("components/entity-page.js");
 beforeEach(resetTagViews);
 const { confirmDiscardChanges, destroyPeek, isPeekDirty } = await load("components/peek.js");
+const { pickerButton } = await load("components/settings-parts.js");
 const { NAV_GROUPS, renderSidebar } = await load("components/nav.js");
 const { renderModels } = await load("pages/models/index.js");
 const { renderToolsets } = await load("pages/toolsets/index.js");
@@ -140,6 +141,11 @@ test("models_page_lists_and_saves: the list shows each model and the PUT body is
   assert.equal(row.all("span").find((node) => node.className === "mono model-id").textContent, "openai/gpt-x");
 
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { refresh: async (options) => refreshes.push(options) });
+  const header = panel().all("form")[0].children[0];
+  assert.equal(header.className, "editor-header");
+  button("Save", header);
+  assert.equal(control("Description", header).tag, "textarea");
+  assert.equal(withClass(panel(), "form-actions").length, 0);
   await type(control("Label"), "Sol");
   await type(control("Context window"), "300000");
   control("Default effort").value = "high";
@@ -252,10 +258,16 @@ test("place_form_child_hides_isolation: isolation is offered for the host only",
   const children = [{ name: "win" }];
 
   await mount(renderPlaces, config, ["win-work"], { children });
+  const header = panel().all("form")[0].children[0];
+  assert.equal(header.className, "editor-header");
+  button("Save", header);
+  assert.equal(control("Description", header).tag, "textarea");
+  assert.equal(withClass(panel(), "form-actions").length, 0);
   const machine = control("Machine");
   assert.equal(machine.value, "child:win");
   const isolation = control("Isolation");
   assert.equal(isolation.parent.hidden, true, "a child machine has no isolation choice");
+  await editAndRevertDescription(header);
   await submit();
   assert.deepEqual(puts.at(-1), ["win-work", { on: "child:win", cwd: "C:/work", roots: [], description: null }],
     "a child place saves without isolation");
@@ -272,6 +284,12 @@ test("place_form_child_hides_isolation: isolation is offered for the host only",
 });
 
 const keydown = (name) => ({ key: name, preventDefault() {}, stopPropagation() {} });
+// Save is disabled until something changes, so a test that saves an untouched form first edits and reverts a field.
+const editAndRevertDescription = async (rootNode = panel()) => {
+  const description = control("Description", rootNode);
+  await type(description, "x");
+  await type(description, "");
+};
 const withClass = (rootNode, name) => {
   const found = [];
   const walk = (node) => {
@@ -390,6 +408,7 @@ test("places page: a failed children request is shown with the server's text and
   await renderPlaces(main, { config: placeConfig, rest: ["home"], refresh: async () => {}, notice: null });
   assert.match(document.body.textContent, /children are unavailable: 503/);
   assert.equal(control("Machine").value, "host", "the machine choice still offers Host");
+  await editAndRevertDescription();
   await submit();
   assert.equal(puts.length, 1);
 });
@@ -643,8 +662,14 @@ test("used by: a compose alias counts for prompts through its expanded flat view
 // Tags: GET /admin/tags answers `{ tags: { <kind>: { <name>: [tag] } } }`; PUT /admin/tags/{kind}/{name} answers the
 // normalized list the server stored, which the field shows as it comes back (no tag rules in the Console).
 const tagsAnswer = (tags) => async () => ({ tags });
+// The add button reads "Add tags" while the list is empty and "Add tag" once it has tags.
+const addTagButton = (rootNode = panel()) => {
+  const found = rootNode.all("button").find((node) => ["Add tag", "Add tags"].includes(node.getAttribute("aria-label")));
+  assert.ok(found, "Missing the add tag button");
+  return found;
+};
 async function addToolsetTag(value) {
-  await button("Add tag").fire("click");
+  await addTagButton().fire("click");
   const input = control("New tag");
   await type(input, value);
   await input.fire("keydown", keydown("Enter"));
@@ -723,6 +748,24 @@ test("split page search filters rows", async () => {
   const main = await mount(renderSplit(), {}, []);
   await type(control("Search Entries", main), "zz");
   assert.match(listPane(main).textContent, /No matches\./);
+});
+
+test("split list titles expose the full name and keep the row tooltip", async () => {
+  const name = "a-very-long-library-entry-name-that-can-overflow-the-list-pane";
+  const main = await mount(renderSplit({ items: { [name]: {} }, row: () => ({ sub: "Entry description" }) }), {}, []);
+  const title = withClass(listPane(main), "row-title")[0];
+  assert.equal(title.textContent, name);
+  assert.equal(title.getAttribute("title"), name);
+  assert.equal(title.parentNode.getAttribute("title"), "Entry description");
+});
+
+test("secret picker tracks the full selected value in its title", () => {
+  const name = "a-very-long-secret-name-that-can-overflow-the-header-row";
+  const button = pickerButton({ label: "Secret", value: "", options: [{ value: name, label: name }], onChange() {} });
+  button.setValue(name);
+  assert.equal(button.getAttribute("title"), name);
+  button.setValue("");
+  assert.equal(button.getAttribute("title"), "");
 });
 
 test("split page renders the editor inside the detail pane", async () => {
@@ -813,9 +856,12 @@ test("tags follow a library rename: the entry is renamed first, then its tags ar
   api.putTags = async (kind, name, tags) => { calls.push(["tags", kind, name, tags]); return { tags }; };
   api.tags = tagsAnswer({ prompt: { notes: ["house"] } });
   await mount(renderPrompts, { prompts: { notes: { description: "Notes" } }, skills: {}, aliases: {} }, ["notes"]);
+  await button("⋯").click();
+  await button("Rename", document.body).click();
   await type(control("Name"), "house-notes");
-  button("+ add tag").click();
-  await type(control("Tag 2"), "review");
+  await button("Add tag").click();
+  await type(control("New tag"), "review");
+  await control("New tag").fire("keydown", keydown("Enter"));
   await submit();
   assert.deepEqual(calls, [
     ["rename", "prompts", "notes", "house-notes"],
@@ -839,9 +885,12 @@ test("a failed tag save after a rename keeps the new name: the retry does not re
   api.tags = tagsAnswer({ prompt: { notes: [] } });
   await mount(renderPrompts, { prompts: { notes: { description: "Notes" } }, skills: {}, aliases: {} }, ["notes"]);
   location.hash = "";
+  await button("⋯").click();
+  await button("Rename", document.body).click();
   await type(control("Name"), "house-notes");
-  button("+ add tag").click();
-  await type(control("Tag 1"), "x");
+  await button("+ Tags").click();
+  await type(control("New tag"), "x");
+  await control("New tag").fire("keydown", keydown("Enter"));
   await submit();
   assert.match(panel().textContent, /tag 'x' is not allowed/);
   failTags = false;
@@ -895,14 +944,14 @@ test("alias tags are in the header and save after the alias", async () => {
   api.putTags = async (kind, name, tags) => { calls.push(["tags", kind, name, tags]); return { tags }; };
   api.tags = tagsAnswer({ alias: { plain: ["fast"], reviewer: ["slow"] } });
   const add = async (tag) => {
-    button("Add tag").click();
+    addTagButton().click();
     const input = control("New tag");
     input.value = tag;
     await input.fire("keydown", keydown("Enter"));
   };
   await mountAlias(aliasConfig, ["new"]);
   const tagGroup = () => panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags");
-  assert.equal(tagGroup().textContent, "+");
+  assert.equal(tagGroup().textContent, "+ Tags");
   await type(control("Name"), "fresh");
   control("Model").value = "m";
   await add("new");
@@ -987,10 +1036,10 @@ test("model_editor_saves_cost", async () => {
   assert.deepEqual(control("Cost").children.map((option) => option.textContent).slice(1, 3), ["1 · cheapest", "2"]);
   assert.equal(control("Cost").children.at(-1).textContent, "5 · most expensive");
   assert.equal(control("Cost").value, "3", "a saved legacy word shows as its tier");
-  control("Cost").value = "5";
+  await type(control("Cost"), "5");
   await submit();
   assert.equal(puts[0][1].cost, 5);
-  control("Cost").value = "";
+  await type(control("Cost"), "");
   await submit();
   assert.equal(puts[1][1].cost, undefined);
 });
@@ -1002,13 +1051,15 @@ test("model_editor_saves_both_prices_or_neither", async () => {
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { catalog });
   assert.equal(control("Input price").getAttribute("placeholder"), "2", "the price in effect shows through");
   assert.equal(control("Output price").getAttribute("placeholder"), "10");
+  await type(control("Input price"), "1");
+  await type(control("Input price"), "");
   await submit();
   assert.equal(Object.hasOwn(puts[0][1], "price"), false);
-  control("Input price").value = "1.5";
+  await type(control("Input price"), "1.5");
   await submit();
   assert.equal(puts.length, 1, "one price without the other is not saved");
   assert.match(panel().textContent, /Set both the input and the output price/);
-  control("Output price").value = "7.5";
+  await type(control("Output price"), "7.5");
   await submit();
   assert.deepEqual(puts[1][1].price, { input: 1.5, output: 7.5 });
 });
@@ -1020,6 +1071,8 @@ test("model_editor_offers_only_not_set_without_catalog_costs", async () => {
   const cost = control("Cost");
   assert.deepEqual(cost.children.map((option) => option.textContent), ["Not set"]);
   assert.equal(cost.disabled, true);
+  await type(control("Label"), "temporary");
+  await type(control("Label"), "");
   await submit();
   assert.equal(puts[0][1].cost, "medium");
 });
@@ -1078,12 +1131,21 @@ test("refresh reports counts and per-connection errors after redrawing Models", 
 test("model editor offers reset for catalog models and delete for config-only models", async () => {
   const ref = "openrouter/openai/gpt-x";
   await mount(renderModels, modelConfig, [ref]);
-  const reset = button("Reset overrides");
+  await button("⋯").click();
+  const reset = button("Reset overrides", document.body);
   await reset.fire("click");
   assert.equal(reset.textContent, "Confirm reset overrides");
   const catalog = { ...componentCatalog, models: [{ ...componentCatalog.models[0], sources: ["config"] }] };
   await mount(renderModels, modelConfig, [ref], { catalog });
-  assert.ok(button("Delete"));
+  await button("⋯").click();
+  assert.ok(button("Delete", document.body));
+});
+
+test("model overlay keeps a Close panel button while its header is hidden", async () => {
+  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"]);
+  const close = document.body.all("button").find((node) => node.attributes["aria-label"] === "Close panel");
+  assert.ok(close, "the overlay can be closed by its button");
+  assert.equal(close.parent.hidden, false);
 });
 
 test("alias summary includes its compose effort", async () => {
@@ -1213,7 +1275,7 @@ test("toolset team without max_approval round-trips", async () => {
 test("new toolset ignores tags under the reserved route name", async () => {
   api.tags = tagsAnswer({ toolset: { new: ["legacy"] } });
   await mount(renderToolsets, { toolsets: {} }, ["new"]);
-  assert.equal(panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags").textContent, "+");
+  assert.equal(panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags").textContent, "+ Tags");
 });
 
 test("alias editor shows the saved notice and the description placeholder", async () => {

@@ -3,6 +3,7 @@
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
+import { descriptionField } from "../../components/settings-parts.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
 import { checkGroup, field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
 import { providerLabel } from "../../components/model-label.js";
@@ -111,7 +112,7 @@ export async function renderModels(main, context) {
       });
       const inputPrice = priceInput("input", "Input price");
       const outputPrice = priceInput("output", "Output price");
-      const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
+      const description = descriptionField(value.description);
       const effort = selectInput(value.effort ?? "", [{ value: "", label: "Default (provider decides)" }, ...steps],
         { "aria-label": "Default effort" });
       const efforts = checkGroup({ options: steps, value: value.efforts?.length ? value.efforts : steps });
@@ -121,10 +122,10 @@ export async function renderModels(main, context) {
         name: isNew ? null : name,
         nameLabel: isNew ? "Model ID" : "Model reference",
         validate: (raw) => raw.trim() ? { name: raw.trim() } : { error: "Model ID is required." },
-        beside: isNew ? [field("Provider", provider)] : [],
+        header: { description },
         sections: [
+          isNew ? field("Provider", provider) : null,
           field("Label", label),
-          field("Description", description),
           field("Default effort", effort, { hint: hint("Used when an alias or turn does not choose an effort.") }),
           fieldGroup("Allowed efforts", efforts.node, {
             hint: hint(steps.length ? "Untick any effort to restrict the choices. An empty list uses the defaults." : "Choose the effort steps after the model is saved."),

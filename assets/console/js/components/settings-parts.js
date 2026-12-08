@@ -3,15 +3,49 @@
 import { el } from "../core/dom.js";
 import { distinctTags, groupByTag, tagColor, UNTAGGED } from "../core/tag-view.js";
 import { confirmButton } from "./confirm.js";
-import { textInput } from "./form.js";
+import { textArea, textInput } from "./form.js";
 
 /** Lay out the editor's identity and actions above its fields. */
 export function editorHeader({ name, badge, description, tags, status, actions }) {
-  description?.setAttribute("placeholder", "Add a description…");
   return el("div", { class: "editor-header" },
-    el("div", { class: "editor-identity" }, badge ? el("div", { class: "editor-name-row" }, name, badge) : name,
-      description, tags, status),
-    el("div", { class: "editor-actions" }, actions));
+    el("div", { class: "editor-name-row" }, name, badge, tags),
+    el("div", { class: "editor-actions" }, actions),
+    description, status);
+}
+
+/** A wrapping description editor whose line breaks from paste are stored as spaces. */
+export function descriptionField(value) {
+  const input = textArea(value, {
+    class: "input textarea editor-description", rows: 1,
+    "aria-label": "Description", placeholder: "Add a description…",
+  }, { mono: false });
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing) event.preventDefault();
+  });
+  input.addEventListener("beforeinput", (event) => {
+    if (event.inputType === "insertLineBreak" || event.inputType === "insertParagraph") event.preventDefault();
+  });
+  input.addEventListener("paste", (event) => {
+    const text = event.clipboardData.getData("text/plain");
+    const singleLine = text.replace(/\r\n|[\r\n\u2028\u2029]/g, " ");
+    if (text === singleLine) return;
+    event.preventDefault();
+    input.setRangeText(singleLine, input.selectionStart, input.selectionEnd, "end");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  if (globalThis.CSS?.supports("field-sizing", "content") === false) {
+    const fit = () => {
+      const style = getComputedStyle(input);
+      // "normal" line heights have no pixel value: fall back to 1.2 times the font size.
+      const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+      const maxHeight = 8 * lineHeight + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      input.style.height = "0px";
+      input.style.height = `${Math.min(input.scrollHeight, maxHeight)}px`;
+    };
+    input.addEventListener("input", fit);
+    requestAnimationFrame(fit);
+  }
+  return input;
 }
 
 /** Pair the visible property labels and controls in a shared grid. */
@@ -183,7 +217,9 @@ export function pickerButton({ label, value, options, onChange, render }) {
   button.setValue = (next) => {
     button.value = next;
     const option = options.find((entry) => entry.value === next);
-    button.replaceChildren(el("span", {}, (option && render?.(option)) ?? option?.label ?? next),
+    // The title is what the button shows: the option's label, or the raw value when no option has it.
+    button.setAttribute("title", option?.label ?? next ?? "");
+    button.replaceChildren(el("span", { class: "picker-button-label" }, (option && render?.(option)) ?? option?.label ?? next),
       el("span", { "aria-hidden": "true" }, "▾"));
   };
   button.setValue(value);

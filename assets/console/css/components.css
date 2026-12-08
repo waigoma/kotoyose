@@ -77,7 +77,7 @@
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .field-label { font-size: 12px; color: var(--text-3); }
 .input {
-  height: 36px;
+  height: 32px;
   padding: 0 10px;
   border-radius: 8px;
   border: 1px solid var(--hairline);
@@ -266,6 +266,7 @@
   gap: 8px;
   align-items: center;
 }
+.probe-toggle { align-self: flex-start; }
 .probe-box {
   display: flex;
   flex-direction: column;
@@ -343,20 +344,20 @@
 .list-row.compact:hover,
 .list-row.compact[aria-current="page"] { background: var(--raised); }
 .list-row.compact .row-title {
-  flex-shrink: 0;
-  max-width: calc(100% - 24px);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .compact-aside {
+  flex-shrink: 0;
   margin-inline-start: auto;
-  min-width: 0;
+  max-width: 50%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-3);
+  font-size: 12px;
 }
 
 .tag-group .sub-title { padding: 10px 16px 0; }
@@ -757,7 +758,7 @@
 .peek-panel.is-resizing {
   transition: none;
 }
-.peek-body {
+.peek-root:not(.is-inline) .peek-body {
   overscroll-behavior: contain;
 }
 /* 開いている間は背後のページをスクロールさせない */
@@ -829,6 +830,15 @@ html.peek-resizing * {
   overflow-wrap: anywhere;
 }
 .peek-badge[hidden] {
+  display: none;
+}
+.peek-close-bar {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 24px 0;
+}
+.peek-close-bar[hidden] {
   display: none;
 }
 .peek-close {
@@ -1048,12 +1058,47 @@ p.card-body.muted {
 
 .path-picker > .inline-form > .btn,
 .path-picker-row > .btn {
-  height: 34px;
+  height: 32px;
 }
 
 .path-picker-panel {
   margin-top: 8px;
 }
+/* A popover floats under the folder input and does not push the form down. */
+.path-picker-anchored { position: relative; }
+.path-picker-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  margin: 0;
+  /* Clamped to the picker's width so the popover never pushes past the editor pane. */
+  min-width: min(20rem, 100%);
+  max-height: 18rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  align-items: stretch;
+}
+.path-picker-popover > :not(.path-picker-entries) { flex: none; }
+.path-picker-popover > .path-picker-entries {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+/* The rows of an Advanced section share one gap; hidden rows take no space. */
+.details-body { display: flex; flex-direction: column; gap: 14px; }
+
+/* One line of controls: the input takes the remaining width, the pickers keep their own size. */
+.inline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.inline-row > .input { flex: 1 1 auto; min-width: 0; }
+.inline-row > .picker-button { flex: none; max-width: 50%; }
+.inline-row > .path-picker { flex: 1 1 0; min-width: 0; }
 /* Outside the chat's side panel the toolbar's buttons sit in the entry grid like any entry. */
 .path-picker-tools { display: contents; }
 
@@ -1351,12 +1396,12 @@ p.card-body.muted {
   display: grid;
   grid-template-columns: 136px minmax(0, 1fr);
   column-gap: 16px;
-  row-gap: 10px;
+  row-gap: 14px;
   align-items: center;
 }
 .prop-label,
 .prop-value {
-  min-height: 36px;
+  min-height: 32px;
   align-content: center;
 }
 .prop-label {
@@ -1368,40 +1413,40 @@ p.card-body.muted {
   .prop-label { min-height: 0; padding-top: 6px; }
 }
 .editor-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-.editor-identity {
-  flex: 1 1 240px;
-  min-width: 0;
   display: grid;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px 12px;
 }
-/* Empty slots (no source line, no error yet) take no gap. */
-.editor-identity > div:empty { display: none; }
-/* An empty error line stays in the accessibility tree (it is a live region) but takes no room. */
+.editor-header > :nth-child(n + 3) { grid-column: 1 / -1; }
+.editor-header > div:empty { display: none; }
+/* Keep empty error lines available to assistive technology without taking up space. */
 .form > .error:empty { margin-block: 0 -16px; min-height: 0; }
+.editor-header > .error:empty { position: absolute; }
 .editor-name-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
-  min-width: 0;
 }
-.editor-name-row > :first-child { min-width: 0; }
-/* A name field (new entry, rename) fills the row; a plain name keeps the badge right after it. */
-.editor-name-row > :first-child:has(> input) { flex: 1 1 240px; }
-.editor-name-row > :not(:first-child) { flex: none; }
-.editor-identity > .input {
+.editor-name-row > * { min-width: 0; max-width: 100%; }
+.editor-name-row > :first-child:has(> input) { flex: 1 1 12ch; }
+.editor-actions { justify-content: flex-end; }
+.editor-header > .editor-description {
+  field-sizing: content;
+  min-height: 32px;
+  max-height: calc(8lh + 12px);
+  padding: 6px 0;
+  resize: none;
+  overflow-y: auto;
   background: transparent;
-  border-color: transparent;
+  border: 0;
 }
-.editor-identity > .input:hover,
-.editor-identity > .input:focus {
-  border-color: var(--hairline);
+.editor-header > .editor-description:hover {
+  box-shadow: 0 0 0 1px var(--hairline);
+}
+.editor-header > .editor-description:focus {
+  box-shadow: 0 0 0 1px var(--accent);
 }
 .editor-name {
   margin: 0;
@@ -1420,6 +1465,12 @@ p.card-body.muted {
 .unsaved {
   color: var(--warning);
   font-size: 12px;
+}
+.item-list,
+.mcp-tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .item-list:not(:empty) {
   border-inline-start: 1px solid var(--hairline);
@@ -1449,6 +1500,7 @@ p.card-body.muted {
   justify-content: space-between;
   align-items: center;
   min-height: 36px;
+  padding-block: 6px;
   gap: 8px;
 }
 .settings-item-row > div:first-child {
@@ -1457,11 +1509,13 @@ p.card-body.muted {
 }
 .settings-item-description {
   display: block;
+  margin-top: 2px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--text-2);
+  color: var(--text-3);
   font-size: 12px;
+  line-height: 18px;
 }
 .tag-chip,
 .search-menu-group {
@@ -1507,13 +1561,25 @@ p.card-body.muted {
   align-items: center;
   gap: 6px;
   border-color: transparent;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.picker-button-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.picker-button > [aria-hidden="true"] {
+  flex-shrink: 0;
 }
 .picker-button:hover {
   border-color: var(--hairline);
 }
 .search-menu {
   position: absolute;
-  z-index: 40;
+  z-index: 65; /* menus are appended to body: above the overlay peek (60), below confirm dialogs (70) */
   width: max-content;
   min-width: min(220px, 100vw);
   max-width: min(360px, 100vw);
@@ -1589,6 +1655,7 @@ p.card-body.muted {
 .settings-item-actions .btn:disabled,
 .btn-icon:disabled { opacity: 0.35; }
 .btn-icon.tag-add { width: 24px; height: 24px; font-size: 15px; line-height: 1; }
+.tag-add--empty { border: 1px dashed var(--hairline); }
 
 /* Host account disclosure */
 .account-menu { position: relative; }

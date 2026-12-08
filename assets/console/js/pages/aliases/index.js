@@ -47,8 +47,7 @@ export async function renderAliases(main, context) {
       const tagList = tagChips("alias", isNew ? null : name, isNew ? [] : (aliasTags?.[name] ?? []), { error: tagsError, suggestions: Object.values(aliasTags || {}).flat() });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
-        layout: "header",
-        header: { description, tags: tagList.node },
+        header: { description, tags: tagList },
         sections,
         notice: context.notice,
         back: "#/aliases",
@@ -60,7 +59,7 @@ export async function renderAliases(main, context) {
           return isNew ? { hash: aliasHash(target) } : { refresh: SAVED };
         },
       });
-      return { body: form, isDirty, hideHead: true };
+      return { body: form, isDirty };
     },
   });
 }
