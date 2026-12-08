@@ -174,9 +174,10 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
     propertyRows([{ label: "Tools from", control: formSwitch }]), row("Toolset", toolset),
     preview, ownLists,
     el("details", { class: "sub-section" }, el("summary", { class: "sub-title" }, "Advanced"),
-      row("Time limit (seconds)", timeout), row("Fixed conversation", fixed), row("Surface", surface),
-      row("Approval mode", approvalMode), row("Allow callers to choose the folder", override),
-      row("Allowed roots", roots), row("Bare mode", bare), row("Skills mode", skillsMode)),
+      el("div", { class: "details-body" },
+        row("Time limit (seconds)", timeout), row("Fixed conversation", fixed), row("Surface", surface),
+        row("Approval mode", approvalMode), row("Allow callers to choose the folder", override),
+        row("Allowed roots", roots), row("Bare mode", bare), row("Skills mode", skillsMode))),
   ];
 
   function showForm(mode) {

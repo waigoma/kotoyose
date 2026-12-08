@@ -77,8 +77,13 @@ function createPathPicker(input, {
 
   let generation = 0;
   // A popover closes on a press outside the picker; the press itself moves focus, so focus is left where it went.
+  // A picker that has left the page drops the listener on the next press, since nothing else would.
   const onOutsidePress = (event) => {
-    if (!root.contains?.(event.target)) close();
+    if (!root.isConnected) {
+      document.removeEventListener("pointerdown", onOutsidePress, true);
+      return;
+    }
+    if (!root.contains(event.target)) close();
   };
   function close() {
     generation++;
@@ -220,15 +225,6 @@ function createPathPicker(input, {
     const initial = directories || typed.endsWith("/") ? typed : parent;
     load(initial || start, initial && initial !== parent ? parent : "");
   });
-  // Focus can stay on Browse… while the popover is open (before the listing takes it); Escape closes it there too.
-  if (popover) {
-    browse.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || panel.hidden) return;
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-    });
-  }
   pathInput?.addEventListener("input", clearPathError);
   pathInput?.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.isComposing) return;
@@ -255,6 +251,17 @@ function createPathPicker(input, {
   });
   const root = el("div", { class: popover ? "path-picker path-picker-anchored" : "path-picker" },
     placeMode ? browse : el("div", { class: "inline-form" }, input, browse), panel);
+  // In popover mode Escape closes the popover wherever focus is in the picker (Browse…, the folder input or the
+  // panel), so it never reaches the editor or peek around it. Focus returns to Browse….
+  if (popover) {
+    root.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || panel.hidden) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+      browse.focus();
+    });
+  }
   return root;
 }
 

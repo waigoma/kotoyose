@@ -51,9 +51,8 @@ export function toolsCard({ name, getStatus, onCheck }) {
       el("div", { class: "settings-item-row" },
         el("div", {}, el("span", { class: "mono" }, name),
           description ? el("span", { class: "settings-item-description" }, description) : null))));
-    const all = tools?.length ?? 0;
-    toggle.hidden = searching || all <= PREVIEW_ROWS;
-    toggle.textContent = showAll ? "Show fewer" : `Show all ${all} tools`;
+    toggle.hidden = searching || matches.length <= PREVIEW_ROWS;
+    toggle.textContent = showAll ? "Show fewer" : `Show all ${matches.length} tools`;
     toggle.setAttribute("aria-expanded", String(showAll));
   }
   search.addEventListener("input", (event) => {

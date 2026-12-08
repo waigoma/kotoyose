@@ -1043,6 +1043,14 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
   assert.equal(document.activeElement, browse);
   assert.equal(mainKeydowns, 0, "Escape does not reach the editor");
 
+  // With focus in the folder input, Escape still closes only the popover.
+  await browse.fire("click");
+  await flush();
+  await folder.fire("keydown", { key: "Escape", bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(dialog.hidden, true, "Escape on the input closes the popover");
+  assert.equal(document.activeElement, browse);
+  assert.equal(mainKeydowns, 0, "Escape on the input does not reach the editor");
+
   await browse.fire("click");
   await flush();
   await button("Choose this directory", dialog).fire("click");

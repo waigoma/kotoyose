@@ -1067,11 +1067,16 @@ p.card-body.muted {
   max-height: 18rem;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
+.path-picker-popover { align-items: stretch; }
+.path-picker-popover > :not(.path-picker-entries) { flex: none; }
 .path-picker-popover > .path-picker-entries {
   flex: 1 1 auto;
   min-height: 0;
   max-height: none;
 }
+
+/* The rows of an Advanced section share one gap; hidden rows take no space. */
+.details-body { display: flex; flex-direction: column; gap: 14px; }
 
 /* One line of controls: the input takes the remaining width, the pickers keep their own size. */
 .inline-row {
