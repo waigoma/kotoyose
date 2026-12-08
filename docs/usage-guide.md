@@ -74,6 +74,21 @@ systemd で常駐させる場合は、同梱の `kotoyose.service.example` を�
 `/opt/kotoyose` を実際の展開先に変更し、`__DEPLOY_USER__` を実行ユーザー名、`__DEPLOY_UID__` をその UID、`__SERVICE_PATH__` を provider CLI などを含む実行環境の PATH に置き換えてください。
 unit は展開先の `.env` を `EnvironmentFile` として読み込みます。
 
+### Host を更新する
+
+Console の Settings › Updates で、GitHub Releases の最新版を確認し、取得と sha256 の検証、実行ファイルの差し替えまでを行えます。
+実行中の turn がある間は待機でき、中断して先へ進むこともできます。
+対応するのは Linux x64 の Host だけです。
+
+自動で再起動するには、Host が見張り役の下で動いている必要があります。
+systemd の `Restart=on-failure` (`kotoyose.service.example` の設定) があれば、差し替え後に Host が終了コード 75 で終了し、新しい版で起動し直します。
+見張り役の有無は、環境変数 `INVOCATION_ID` (systemd が設定する) か `KOTOYOSE_SUPERVISED=1` で判定します。
+見張り役がない場合は差し替えまでで止まり、手動での再起動を案内します。
+
+実行ユーザーは、`kotoyose-server` を置いたディレクトリに書き込める必要があります。
+そのディレクトリに、更新の作業用に `.kotoyose-update` フォルダーを作り、元の実行ファイルは `kotoyose-server.previous` として残します。
+元に戻すには、`kotoyose-server.previous` を `kotoyose-server` へ戻して再起動します。
+
 ### ソースからビルドする
 
 Host と Child は Pure Rust です。

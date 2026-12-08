@@ -18,6 +18,9 @@ Environment=PATH=__SERVICE_PATH__
 Environment=XDG_RUNTIME_DIR=/run/user/__DEPLOY_UID__
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/__DEPLOY_UID__/bus
 ExecStart=/opt/kotoyose/bin/kotoyose-server
+# Console の Host 更新は、実行ファイルを差し替えたあと終了コード 75 で終了し、
+# この Restart=on-failure で新しい版が起動する。
+# Console から更新するには、User= が実行ファイルのあるディレクトリ(bin)に書き込めること。
 Restart=on-failure
 RestartSec=5
 
