@@ -1,3 +1,4 @@
+import { providerName } from './names.js';
 import { api, closed } from '../session.js';
 import { loginNeedsAttention } from './status.js';
 
@@ -41,6 +42,7 @@ function catalogRow(provider, probe) {
     ? !probe.turns_supported : !probe.managed_available && !(provider.local_login && probe.system_cli));
   return {
     provider, probe, cliAvailable, unavailable,
+    name: providerName(provider.provider ?? provider.id, { displayName: provider.name }),
     checkLogin: !unavailable && Boolean(provider.local_login || provider.login?.status_check),
   };
 }
@@ -57,6 +59,7 @@ function declarationRow(offer, catalogProvider) {
   };
   const unavailable = !offer.capability && offer.status !== 'approved';
   return {
+    name: providerName(provider.provider ?? provider.id, { displayName: provider.name }),
     provider, offer, cliAvailable: Boolean(offer.installed), unavailable,
     checkLogin: !unavailable && Boolean(provider.local_login || (offer.installed && offer.status_check)),
   };

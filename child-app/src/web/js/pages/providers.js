@@ -134,9 +134,9 @@ function renderProviderPage() {
     const { provider, offer } = row;
     if (row.unavailable) {
       if (offer) {
-        unsupported.push({ name: provider.name, reason: text.declarationPlatformUnavailable(offer.platform || '') });
+        unsupported.push({ name: row.name, reason: text.declarationPlatformUnavailable(offer.platform || '') });
       } else if (!declarations.offers.some((item) => item.display_name?.trim().toLowerCase() === provider.name.trim().toLowerCase())) {
-        unsupported.push(provider);
+        unsupported.push({ ...provider, name: row.name });
       }
       continue;
     }

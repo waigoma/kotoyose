@@ -26,6 +26,13 @@ const { renderAliases } = await load("pages/aliases/index.js");
 const { renderPrompts } = await load("pages/prompts/index.js");
 const { usageByRef } = await load("core/references.js");
 
+test("provider panel heads show the product before the vendor", async () => {
+  const { providerPanelHead } = await load("components/provider-badges.js");
+  const { head, label } = providerPanelHead("claude", "1 connection");
+  assert.equal(label, "Claude Code (Anthropic)");
+  assert.match(head.textContent, /Claude CodeAnthropic/);
+});
+
 const panel = () => document.body.all("aside")[0];
 const button = (label, rootNode = panel()) => {
   const found = rootNode.all("button").find((node) => node.textContent === label || node.getAttribute("aria-label") === label);
@@ -172,7 +179,7 @@ test("models page: providers are headings with a count and each row lines up its
   ] };
   const main = await mount(renderModels, modelConfig, [], { catalog });
   const sections = main.all("section").filter((node) => node.className === "tag-group");
-  assert.deepEqual(sections.map((node) => node.all("h3")[0].textContent), ["Claude2", "Openrouter1"]);
+  assert.deepEqual(sections.map((node) => node.all("h3")[0].textContent), ["Claude Code2", "Openrouter1"]);
   assert.equal(sections[0].all("span").find((node) => node.className === "group-count mono").textContent, "2");
   const rows = main.all("a").filter((node) => node.className === "row model-row");
   const cell = (row, name) => row.all("span").find((node) => node.className === `model-cell model-${name}`);
@@ -1125,7 +1132,7 @@ test("refresh reports counts and per-connection errors after redrawing Models", 
     },
   });
   await button("Refresh list", main).fire("click");
-  assert.match(main.textContent, /List refreshed · Claude: 4 · secondary: timed out/);
+  assert.match(main.textContent, /List refreshed · Claude Code: 4 · secondary: timed out/);
 });
 
 test("model editor offers reset for catalog models and delete for config-only models", async () => {

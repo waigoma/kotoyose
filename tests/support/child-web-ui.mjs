@@ -178,7 +178,7 @@ async function browser(reply, clipboard = [], { hash = '#open-code', storage = n
     select,
     showProviders: () => select('providers'),
     providerButton: (name) => elements.get('provider-list').all('button')
-      .find((button) => button.all('span')[1].textContent === name),
+      .find((button) => button.all('span').find((node) => node.className === 'provider-list-product').textContent === name),
     showOverview: () => select('overview'),
     visible: (id) => {
       for (let node = elements.get(id); node; node = node.parentElement) {

@@ -2,6 +2,7 @@
 
 import { encodeSegment } from "../core/api.js";
 import { authLabel, authTone, checkingBadge, isCheckingUnknown, withCheckingDetail } from "../core/format.js";
+import { providerName } from "./provider-names.js";
 import { childConnectionBadge } from "./provider-badges.js";
 
 const CLAUDE_SUBSCRIPTION_PROVIDERS = new Set(["claude", "anthropic"]);
@@ -17,11 +18,11 @@ export const PROVIDER_TO_FAMILY = {
 };
 
 export const PROVIDER_FAMILIES = [
-  { key: "claude", label: "Claude", monogram: "C", defaultProvider: "claude" },
-  { key: "openai", label: "OpenAI", monogram: "O", defaultProvider: "codex" },
-  { key: "google", label: "Google", monogram: "G", defaultProvider: "antigravity" },
-  { key: "cursor", label: "Cursor", monogram: "Cu", defaultProvider: "cursor" },
-  { key: "grok", label: "Grok Build", monogram: "Gk", defaultProvider: "grok" },
+  { key: "claude", label: providerName("claude").product, monogram: "C", defaultProvider: "claude" },
+  { key: "openai", label: providerName("codex").product, monogram: "O", defaultProvider: "codex" },
+  { key: "google", label: providerName("antigravity").product, monogram: "G", defaultProvider: "antigravity" },
+  { key: "cursor", label: providerName("cursor").product, monogram: "Cu", defaultProvider: "cursor" },
+  { key: "grok", label: providerName("grok").product, monogram: "Gk", defaultProvider: "grok" },
   { key: "other", label: "Other", monogram: "+", defaultProvider: "", optional: true },
 ];
 

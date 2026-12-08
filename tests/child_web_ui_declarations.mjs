@@ -34,7 +34,7 @@ test('a stored catalog error is shown and a matching declaration replaces its bu
   const rows = ui.elements.get('component-rows');
   const cards = rows.all('article');
   assert.equal(cards.length, 1);
-  assert.equal(cards[0].all('h2')[0].textContent, 'Claude');
+  assert.equal(cards[0].all('h2')[0].textContent, 'Claude Code');
   assert.equal(insideDetails(findButton(cards[0], 'Review approval')), false);
   assert.equal(findButton(cards[0], 'Repair'), undefined);
   const unavailable = ui.elements.get('provider-list').all('details').find((node) => node.className === 'unavailable-providers');
@@ -82,7 +82,7 @@ for (const displayName of ['Grok Build', '  gRoK bUiLd  ']) {
     await flush();
     const rows = ui.elements.get('component-rows');
     assert.deepEqual(rows.all('article').map((card) =>
-      card.all('h2')[0].textContent), [displayName]);
+      card.all('h2')[0].textContent), ['Grok Build']);
     const unavailable = ui.elements.get('provider-list').all('details')
       .find((node) => node.className === 'unavailable-providers');
     assert.match(unavailable.all('summary')[0].textContent, /Not available on this child/);
@@ -863,7 +863,7 @@ test('bundled host declarations merge with the matching available built-in card'
   await flush();
   ui.showProviders();
   await flush();
-  const names = ui.elements.get('provider-list').all('button').map((button) => button.all('span')[1].textContent);
+  const names = ui.elements.get('provider-list').all('button').map((button) => button.all('span').find((node) => node.className === 'provider-list-product').textContent);
   for (const { display_name: name } of offers) {
     assert.equal(names.filter((title) => title === name).length, 1, `${name} listed once`);
     await ui.providerButton(name).fire('click');

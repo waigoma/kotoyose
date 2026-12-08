@@ -28,19 +28,21 @@ function providerRow(row) {
   entry.className = 'overview-provider-row';
   const state = element('span', 'row-status');
   state.append(dot(tone), element('span', '', label));
-  entry.append(element('span', '', provider.name), state, element('span', 'hint', providerUse(row)));
+  const name = element('span', '', row.name.product);
+  if (row.name.vendor) name.append(element('small', 'hint provider-vendor', row.name.vendor));
+  entry.append(name, state, element('span', 'hint', providerUse(row)));
   const item = element('li');
   item.append(entry);
   return item;
 }
 
-function loginCard({ provider }) {
+function loginCard({ provider, name }) {
   const view = loginStates.get(provider.id);
   const [tone, label] = loginBadges[view.state];
   const card = element('article', 'card overview-attention-card');
   const copy = element('div');
   copy.append(
-    element('h3', 'card-title', text.overviewLoginProblem(provider.name, label)),
+    element('h3', 'card-title', text.overviewLoginProblem(name.product, label)),
     element('p', 'hint', view.message || text.overviewLoginDetail),
   );
   const action = button(text.logIn, () => openProvider(provider.id));

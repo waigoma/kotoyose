@@ -121,6 +121,17 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .component-output-log { max-height: 240px; overflow: auto; }
 
 .provider-heading { display: flex; align-items: center; gap: 10px; }
+.provider-name-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+}
+.provider-vendor {
+  margin-inline-start: 6px;
+  font-size: 0.75rem;
+}
+.provider-name-line > .provider-vendor { margin-inline-start: 0; }
 .provider-heading .card-title { overflow-wrap: anywhere; }
 .provider-card .card-head { align-items: center; }
 .provider-card .form { gap: 12px; }

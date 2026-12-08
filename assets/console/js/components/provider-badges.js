@@ -1,5 +1,6 @@
 // Provider identity (names, monogram marks, grouped panels) and child-presence badges, shared by several pages.
 
+import { canonicalProviderId, providerName, PROVIDER_NAME_TABLE } from "./provider-names.js";
 import { dot } from "./badge.js";
 import { el } from "../core/dom.js";
 import { api } from "../core/api.js";
@@ -66,15 +67,7 @@ export function aliasChildBadge(config, preset, childBadges) {
   return childBadges.get(preset?.connection);
 }
 
-export const PROVIDER_NAMES = new Map([
-  ["claude", ["Anthropic", "Claude"]],
-  ["codex", ["OpenAI", "Codex"]],
-  ["openai_compat", ["OpenAI-compatible", ""]],
-  ["antigravity", ["Google", "Antigravity"]],
-  ["cursor", ["Cursor", "Cursor"]],
-  ["grok", ["xAI", "Grok Build"]],
-]);
-export const KNOWN_PROVIDERS = [...PROVIDER_NAMES.keys()];
+export const KNOWN_PROVIDERS = Object.keys(PROVIDER_NAME_TABLE);
 // One colour per company: the monogram tile is the only colour on a provider panel.
 export const PROVIDER_TONES = new Map([
   ["claude", "claude"], ["codex", "openai"], ["antigravity", "google"],
@@ -95,23 +88,24 @@ export function providerOf(connectionOrRoute, config) {
   const connection = config.connections?.[item.connection] || item;
   let provider = (connection.provider || item.provider
     || (item.driver ? config.catalog?.drivers?.[item.driver]?.provider || item.driver.split(".")[0] : ""))?.toLowerCase();
-  provider = ({ agy: "antigravity", "agy-cli": "antigravity", "antigravity-cli": "antigravity",
-    "grok-cli": "grok", "grok-build": "grok", "cursor-cli": "cursor", anthropic: "claude" })[provider] || provider;
+  provider = canonicalProviderId(provider);
   if (provider === "openai" && (connection.auth?.type === "subscription" || connection.kind === "subscription")) provider = "codex";
-  return PROVIDER_NAMES.has(provider) || API_PROVIDERS.has(provider) ? provider : "other";
+  return Object.hasOwn(PROVIDER_NAME_TABLE, provider) || API_PROVIDERS.has(provider) ? provider : "other";
 }
 
 function providerIdentity(id, preserveCustomLabel) {
   const [apiCompany, apiTone] = !preserveCustomLabel && API_PROVIDERS.get(id) || [];
-  const [company, product] = PROVIDER_NAMES.get(id)
-    || [apiCompany || (!preserveCustomLabel && id === "other" ? "Other" : id), ""];
-  return { company, product, tone: PROVIDER_TONES.get(id) || apiTone || "other" };
+  const displayName = apiCompany || (!preserveCustomLabel && id === "other" ? "Other" : id);
+  return {
+    ...providerName(id, { displayName }),
+    tone: PROVIDER_TONES.get(canonicalProviderId(id)) || apiTone || "other",
+  };
 }
 
 export function providerMark(id, statusTone, statusLabel, { preserveCustomLabel = false } = {}) {
-  const { company, tone } = providerIdentity(id, preserveCustomLabel);
+  const { product, tone } = providerIdentity(id, preserveCustomLabel);
   return el("span", { class: `provider-mark is-${tone}` },
-    el("span", { "aria-hidden": "true" }, (company || id).slice(0, 1).toUpperCase()),
+    el("span", { "aria-hidden": "true" }, (product || id).slice(0, 1).toUpperCase()),
     statusLabel ? el("span", {
       class: "provider-mark-status", role: "img", "aria-label": statusLabel, title: statusLabel,
     }, dot(statusTone)) : null);
@@ -121,17 +115,17 @@ export function providerPanelHead(id, countLabel, {
   toggleProps = null, chevron = null, statusTone, statusLabel, before, after,
 } = {}) {
   const preserveCustomLabel = Boolean(toggleProps);
-  const { company, product } = providerIdentity(id, preserveCustomLabel);
+  const { product, vendor } = providerIdentity(id, preserveCustomLabel);
   const content = [
     chevron,
     providerMark(id, statusTone, statusLabel, { preserveCustomLabel }),
     el("span", { class: "provider-title" },
-      el("span", { class: "family-name" }, company),
-      product && product !== company ? el("span", { class: "provider-product" }, product) : null),
+      el("span", { class: "family-name" }, product),
+      vendor ? el("span", { class: "provider-vendor" }, vendor) : null),
     el("span", { class: "family-counts" }, countLabel),
   ];
   const toggle = toggleProps ? el("button", { type: "button", class: "family-toggle", ...toggleProps }, content) : null;
-  const label = product && product !== company ? `${company} ${product}` : company;
+  const label = vendor ? `${product} (${vendor})` : product;
   return { head: el("div", { class: "family-head" }, before, toggle || content, after), label, toggle };
 }
 

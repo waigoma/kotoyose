@@ -20,17 +20,25 @@ function renderManagedCli(provider, installed) {
   return details;
 }
 
-export function renderCatalogDetail({ provider, probe, cliAvailable }, { login, changeProviderPolicy }) {
+export function providerDetailHeading(row, mark, name, driver) {
+  const title = element('div', 'provider-title');
+  const nameHeading = element('h2', 'card-title', name.product);
+  nameHeading.id = 'provider-detail-title';
+  row.setAttribute('aria-labelledby', nameHeading.id);
+  const names = element('div', 'provider-name-line');
+  names.append(nameHeading);
+  if (name.vendor) names.append(element('small', 'hint provider-vendor', name.vendor));
+  title.append(names, element('span', 'row-sub mono', driver));
+  const heading = element('div', 'provider-heading');
+  heading.append(mark, title);
+  return heading;
+}
+
+export function renderCatalogDetail({ provider, probe, cliAvailable, name }, { login, changeProviderPolicy }) {
   const row = element('article', 'card provider-card');
   const mark = element('span', `provider-mark is-${provider.tone}`, provider.initial);
   mark.setAttribute('aria-hidden', 'true');
-  const title = element('div', 'provider-title');
-  const nameHeading = element('h2', 'card-title', provider.name);
-  nameHeading.id = 'provider-detail-title';
-  row.setAttribute('aria-labelledby', nameHeading.id);
-  title.append(nameHeading, element('span', 'row-sub mono', provider.driver));
-  const heading = element('div', 'provider-heading');
-  heading.append(mark, title);
+  const heading = providerDetailHeading(row, mark, name, provider.driver);
   const header = element('div', 'card-head');
   header.append(heading);
 

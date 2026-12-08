@@ -584,7 +584,9 @@
 }
 .provider-title {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
   min-width: 0;
   line-height: 1.25;
 }
@@ -593,7 +595,7 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
-.provider-product {
+.provider-vendor {
   font-size: 12px;
   color: var(--text-3);
 }

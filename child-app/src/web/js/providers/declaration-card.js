@@ -1,4 +1,4 @@
-import { detailSection } from './detail.js';
+import { detailSection, providerDetailHeading } from './detail.js';
 import { text } from '../text.js';
 import { button, checkBox, element, field } from '../view.js';
 import { api, closed } from '../session.js';
@@ -310,18 +310,12 @@ function declarationSource(offer, draft) {
   return offer.install_source ? 'custom' : null;
 }
 
-export function renderDeclarationCard({ offer, provider, checkLogin, cliAvailable }, payload, previous, { login, changeProviderPolicy, reloadDeclaration }) {
+export function renderDeclarationCard({ offer, provider, checkLogin, cliAvailable, name }, payload, previous, { login, changeProviderPolicy, reloadDeclaration }) {
   const operation = previous?.operation ?? operationPanel();
   const card = element('article', 'card provider-card');
-  const mark = element('span', 'provider-mark is-cli', (offer.display_name || offer.id || '?').slice(0, 1).toUpperCase());
+  const mark = element('span', 'provider-mark is-cli', (name.product || '?').slice(0, 1).toUpperCase());
   mark.setAttribute('aria-hidden', 'true');
-  const title = element('div', 'provider-title');
-  const nameHeading = element('h2', 'card-title', offer.display_name || offer.id || '');
-  nameHeading.id = 'provider-detail-title';
-  card.setAttribute('aria-labelledby', nameHeading.id);
-  title.append(nameHeading, element('span', 'row-sub mono', offer.driver || offer.id || ''));
-  const heading = element('div', 'provider-heading');
-  heading.append(mark, title);
+  const heading = providerDetailHeading(card, mark, name, offer.driver || offer.id || '');
   const header = element('div', 'card-head');
   header.append(heading);
   const content = element('div', 'card-body form');
