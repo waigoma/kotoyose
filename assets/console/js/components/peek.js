@@ -389,8 +389,13 @@ export function createSettingsDisclosure({ title = "Settings", open = true, cont
   return { details, open: openSection };
 }
 
-function labelPanel(panel, head, titleEl, hideHead) {
+function labelPanel(panel, head, titleEl, hideHead, closeBtn = null, closeBar = null) {
   head.hidden = hideHead;
+  // A hidden head would take the Close button with it; in overlay mode the button moves to a bar above the body.
+  if (closeBtn && closeBar) {
+    closeBar.hidden = !hideHead;
+    (hideHead ? closeBar : head).append(closeBtn);
+  }
   if (hideHead) {
     panel.removeAttribute("aria-labelledby");
     panel.setAttribute("aria-label", titleEl.textContent);
@@ -435,7 +440,7 @@ export function openPeek({ title, subtitle = null, titleMono = false, badge = nu
     }
     active.titleEl.textContent = title || "";
     active.titleEl.className = peekTitleClass;
-    labelPanel(active.panel, active.head, active.titleEl, hideHead);
+    labelPanel(active.panel, active.head, active.titleEl, hideHead, active.closeBtn, active.closeBar);
     active.subtitleEl.replaceChildren(subtitleContent);
     active.subtitleEl.hidden = !subtitleContent;
     applyBadge(active.badgeEl, badge);
@@ -475,6 +480,7 @@ export function openPeek({ title, subtitle = null, titleMono = false, badge = nu
     "aria-label": "Close panel",
     title: "Close (Esc)",
   }, "×");
+  const closeBar = inline ? null : el("div", { class: "peek-close-bar" });
   const bodyEl = el("div", { class: "peek-body detail-body" });
   appendBody(bodyEl, body);
 
@@ -488,8 +494,8 @@ export function openPeek({ title, subtitle = null, titleMono = false, badge = nu
     role: inline ? "region" : "dialog",
     "aria-modal": inline ? null : "true",
     tabindex: inline ? null : "-1",
-  }, head, bodyEl);
-  labelPanel(panel, head, titleEl, hideHead);
+  }, head, closeBar, bodyEl);
+  labelPanel(panel, head, titleEl, hideHead, closeBtn, closeBar);
 
   const backdrop = inline ? null : el("div", { class: "peek-backdrop", "aria-hidden": "true" });
   const root = el("div", { class: inline ? "peek-root is-inline" : "peek-root" }, backdrop, panel);
@@ -507,6 +513,8 @@ export function openPeek({ title, subtitle = null, titleMono = false, badge = nu
     root,
     panel,
     head,
+    closeBtn,
+    closeBar,
     titleEl,
     badgeEl,
     subtitleEl,

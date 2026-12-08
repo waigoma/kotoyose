@@ -335,6 +335,18 @@ test("new prompt is managed by default, or linked when a path is given", async (
   assert.equal(puts.length, 2, "the reserved name is rejected");
 });
 
+test("new Prompts and Skills suggest the tags already in use", async () => {
+  reset();
+  api.tags = async () => ({ tags: { prompt: { "old-prompt": ["docs", "ops"] }, skill: { "old-skill": ["review"] } } });
+  for (const [render, label] of [[renderSkills, "review"], [renderPrompts, "docs"]]) {
+    await mount(render, {}, ["new"]);
+    const header = panel().all("form")[0].children[0];
+    await button("+ Tags", header).click();
+    const options = header.all("option").map((node) => node.attributes.value);
+    assert.ok(options.includes(label), `${label} is suggested`);
+  }
+});
+
 test("new Skills and Prompts save header tags after the entity", async () => {
   reset();
   const writes = [];
@@ -941,6 +953,16 @@ test("mcp check fills the tools card for a new server", async () => {
   assert.match(panel().textContent, /get_file.*Read a file/s);
 });
 
+test("a new MCP server shows Unsaved from typed fields before Command is filled", async () => {
+  reset();
+  api.secrets = async () => ({ secrets: [] });
+  await mount(renderMcps, mcpConfig, ["new"]);
+  const unsaved = panel().all("span").find((node) => node.className === "unsaved");
+  assert.equal(unsaved.hidden, true);
+  await type(input("Name"), "fresh");
+  assert.equal(unsaved.hidden, false, "typing a name marks the draft as unsaved");
+});
+
 test("mcp header status line shows state text", async () => {
   reset();
   api.mcpStatus = async () => statusPayload({ remote: { state: "connected", tool_count: 1 } });
@@ -1037,7 +1059,8 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
 
   let mainKeydowns = 0;
   main.addEventListener("keydown", () => { mainKeydowns++; });
-  await dialog.fire("keydown", { key: "Escape", bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  // Escape reaches the document first (capture), as it does in a browser, wherever focus is.
+  await document.fire("keydown", { key: "Escape", target: dialog, preventDefault() {}, stopPropagation() { this.stopped = true; } });
   assert.equal(dialog.hidden, true);
   assert.equal(browse.getAttribute("aria-expanded"), "false");
   assert.equal(document.activeElement, browse);
@@ -1048,7 +1071,7 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
   await flush();
   assert.equal(dialog.hidden, false, "Browse… reopens the popover");
   folder.focus();
-  await folder.fire("keydown", { key: "Escape", bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  await document.fire("keydown", { key: "Escape", target: folder, preventDefault() {}, stopPropagation() { this.stopped = true; } });
   assert.equal(dialog.hidden, true, "Escape on the input closes the popover");
   assert.equal(document.activeElement, browse);
   assert.equal(mainKeydowns, 0, "Escape on the input does not reach the editor");
@@ -1058,6 +1081,24 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
   await button("Choose this directory", dialog).fire("click");
   assert.equal(folder.value, "/work");
   assert.equal(dialog.hidden, true);
+  assert.equal(document.activeElement, browse);
+
+  // A press outside the picker closes the popover.
+  await browse.fire("click");
+  await flush();
+  assert.equal(dialog.hidden, false);
+  await document.fire("pointerdown", { target: document.body });
+  assert.equal(dialog.hidden, true, "an outside press closes the popover");
+
+  // An IME's Escape (isComposing) belongs to the input and leaves the popover open.
+  await browse.fire("click");
+  await flush();
+  await document.fire("keydown", { key: "Escape", isComposing: true, target: folder, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(dialog.hidden, false, "IME Escape does not close the popover");
+
+  // Focus has left the picker (Tab on to a later control): Escape still closes the popover.
+  await document.fire("keydown", { key: "Escape", target: main, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(dialog.hidden, true, "Escape after focus left the picker closes the popover");
   assert.equal(document.activeElement, browse);
 });
 

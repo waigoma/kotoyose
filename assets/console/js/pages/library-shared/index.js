@@ -129,7 +129,7 @@ async function detailPanel({ main, context, options, name, entry, sourceView = n
 
   const description = descriptionField(entry.description);
   const describeChanged = () => description.value !== (entry.description ?? "");
-  const tagList = tagChips(options.tagKind, name, tags.byName?.[name] ?? [], { error: tags.error });
+  const tagList = tagChips(options.tagKind, name, tags.byName?.[name] ?? [], { error: tags.error, suggestions: Object.values(tags.byName || {}).flat() });
   // The saved name: a rename that succeeded moves it, so a retry after a failed tag save does not rename again.
   let current = name;
   let isDirty = () => false;
@@ -209,7 +209,7 @@ async function detailPanel({ main, context, options, name, entry, sourceView = n
 
 function newEntryPanel({ context, options, storage, tags }) {
   const { kind } = options;
-  const tagList = tagChips(options.tagKind, null, [], { error: tags.error });
+  const tagList = tagChips(options.tagKind, null, [], { error: tags.error, suggestions: Object.values(tags.byName || {}).flat() });
   const description = descriptionField("");
   const content = codeEditor({ value: "", language: "markdown", ariaLabel: "Content", rows: 12 });
   if (options.contentPlaceholder) content.node.setAttribute("placeholder", options.contentPlaceholder);

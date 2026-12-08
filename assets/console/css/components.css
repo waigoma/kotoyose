@@ -266,6 +266,7 @@
   gap: 8px;
   align-items: center;
 }
+.probe-toggle { align-self: flex-start; }
 .probe-box {
   display: flex;
   flex-direction: column;
@@ -831,6 +832,15 @@ html.peek-resizing * {
 .peek-badge[hidden] {
   display: none;
 }
+.peek-close-bar {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  padding: 10px 24px 0;
+}
+.peek-close-bar[hidden] {
+  display: none;
+}
 .peek-close {
   flex: none;
   width: 30px;
@@ -1048,7 +1058,7 @@ p.card-body.muted {
 
 .path-picker > .inline-form > .btn,
 .path-picker-row > .btn {
-  height: 34px;
+  height: 32px;
 }
 
 .path-picker-panel {
@@ -1063,11 +1073,12 @@ p.card-body.muted {
   right: 0;
   z-index: 30;
   margin: 0;
-  min-width: 20rem;
+  /* Clamped to the picker's width so the popover never pushes past the editor pane. */
+  min-width: min(20rem, 100%);
   max-height: 18rem;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  align-items: stretch;
 }
-.path-picker-popover { align-items: stretch; }
 .path-picker-popover > :not(.path-picker-entries) { flex: none; }
 .path-picker-popover > .path-picker-entries {
   flex: 1 1 auto;
@@ -1431,9 +1442,11 @@ p.card-body.muted {
   background: transparent;
   border: 0;
 }
-.editor-header > .editor-description:hover,
-.editor-header > .editor-description:focus {
+.editor-header > .editor-description:hover {
   box-shadow: 0 0 0 1px var(--hairline);
+}
+.editor-header > .editor-description:focus {
+  box-shadow: 0 0 0 1px var(--accent);
 }
 .editor-name {
   margin: 0;
@@ -1566,7 +1579,7 @@ p.card-body.muted {
 }
 .search-menu {
   position: absolute;
-  z-index: 40;
+  z-index: 65; /* menus are appended to body: above the overlay peek (60), below confirm dialogs (70) */
   width: max-content;
   min-width: min(220px, 100vw);
   max-width: min(360px, 100vw);

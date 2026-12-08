@@ -374,6 +374,20 @@ test("inline and overlay peeks do not reuse each other", (t) => {
   assert.equal(a.all("aside").length, 0);
 });
 
+test("an overlay peek with its head hidden keeps a visible Close panel button", async (t) => {
+  t.after(destroyPeek);
+  globalThis.requestAnimationFrame = (callback) => callback();
+  openPeek({ title: "Edit", body: "x", hideHead: true });
+  const close = document.body.all("button").find((node) => node.attributes["aria-label"] === "Close panel");
+  assert.ok(close, "the Close panel button exists");
+  assert.equal(close.parent.hidden, false, "its bar is shown");
+  assert.equal(close.parent.className, "peek-close-bar");
+  assert.equal(close.parent.parent.all("header")[0].hidden, true, "the title row stays hidden");
+  await close.fire("click");
+  await flush();
+  assert.equal(isPeekOpen(), false);
+});
+
 test("hideHead hides the title row", (t) => {
   t.after(destroyPeek);
   const mount = document.createElement("div");

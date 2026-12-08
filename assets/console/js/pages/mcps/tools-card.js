@@ -15,7 +15,7 @@ export function toolsCard({ name, getStatus, onCheck }) {
   const message = el("div", { class: "row-status", role: "status" });
   const check = el("button", { class: "btn btn-sm", type: "button", onclick: onCheck });
   let showAll = false;
-  const toggle = el("button", { class: "btn btn-sm", type: "button", "aria-expanded": "false", onclick: () => {
+  const toggle = el("button", { class: "btn btn-sm probe-toggle", type: "button", "aria-expanded": "false", onclick: () => {
     showAll = !showAll;
     redraw();
   } });

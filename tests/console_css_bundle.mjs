@@ -82,3 +82,33 @@ test("picker buttons keep long labels on one line with an ellipsis", () => {
   assert.match(picker, /white-space: nowrap;/);
   assert.match(rule(components, ".picker-button-label"), /text-overflow: ellipsis;/);
 });
+
+test("menus opened from the editor stack above the overlay peek and below confirm dialogs", () => {
+  const zIndex = (selector) => Number(rule(components, selector).match(/z-index:\s*(\d+);/)?.[1]);
+  const peek = zIndex(".peek-root");
+  const menu = zIndex(".search-menu");
+  const confirm = zIndex(".confirm-dialog-root");
+  assert.ok(menu > peek, `search menu (${menu}) above the overlay peek (${peek})`);
+  assert.ok(menu < confirm, `search menu (${menu}) below confirm dialogs (${confirm})`);
+});
+
+test("the folder popover is declared once and cannot be wider than its picker", () => {
+  assert.equal(components.match(/^\.path-picker-popover\s*\{/gm)?.length, 1);
+  const popover = rule(components, ".path-picker-popover");
+  assert.match(popover, /min-width: min\(20rem, 100%\);/);
+  assert.match(popover, /align-items: stretch;/);
+  assert.doesNotMatch(rule(components, ".peek-body"), /overflow: visible/);
+});
+
+test("Browse and Remove buttons share the 32px control height", () => {
+  assert.match(rule(components, ".path-picker > .inline-form > .btn,\n.path-picker-row > .btn"), /height: 32px;/);
+});
+
+test("the editor description shows the accent ring on focus and only a hairline on hover", () => {
+  assert.match(rule(components, ".editor-header > .editor-description:hover"), /box-shadow: 0 0 0 1px var\(--hairline\);/);
+  assert.match(rule(components, ".editor-header > .editor-description:focus"), /box-shadow: 0 0 0 1px var\(--accent\);/);
+});
+
+test("the MCP tools toggle sits at its label's width, not the card's", () => {
+  assert.match(rule(components, ".probe-toggle"), /align-self: flex-start;/);
+});

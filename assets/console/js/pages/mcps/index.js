@@ -402,7 +402,8 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
     name: isNew ? null : name,
     renamable: true,
     namePlaceholder: "e.g. github",
-    isChanged: () => readBody() !== savedBody || installedFrom?.isChanged?.() || (!isNew && current !== name),
+    // A new entry tracks its fields by events: its body is unreadable until Command or URL is filled.
+    isChanged: isNew ? null : () => readBody() !== savedBody || installedFrom?.isChanged?.() || current !== name,
     header: { badge: headerStatus.node, tags: tagList, status: sourceLine },
     menuItems: isNew ? [] : [{
       label: "Move values to Secrets…",

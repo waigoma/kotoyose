@@ -85,11 +85,27 @@ function createPathPicker(input, {
     }
     if (!root.contains(event.target)) close();
   };
+  // In popover mode Escape closes the popover wherever focus is, even after Tab has left the picker. The capturing
+  // listener is only registered while the popover is open, and an IME's Escape (isComposing) is left to the input.
+  const onEscape = (event) => {
+    if (!root.isConnected) {
+      document.removeEventListener("keydown", onEscape, true);
+      return;
+    }
+    if (event.key !== "Escape" || event.isComposing || panel.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+    browse.focus();
+  };
   function close() {
     generation++;
     panel.hidden = true;
     browse.setAttribute("aria-expanded", "false");
-    if (popover) document.removeEventListener("pointerdown", onOutsidePress, true);
+    if (popover) {
+      document.removeEventListener("pointerdown", onOutsidePress, true);
+      document.removeEventListener("keydown", onEscape, true);
+    }
   }
 
   function choose(path) {
@@ -217,7 +233,10 @@ function createPathPicker(input, {
     }
     panel.hidden = false;
     browse.setAttribute("aria-expanded", "true");
-    if (popover) document.addEventListener("pointerdown", onOutsidePress, true);
+    if (popover) {
+      document.addEventListener("pointerdown", onOutsidePress, true);
+      document.addEventListener("keydown", onEscape, true);
+    }
     if (placeMode || initialPath !== undefined) return load(initialPath ?? start);
     const typed = input.value.trim();
     const slash = typed.lastIndexOf("/");
@@ -251,17 +270,6 @@ function createPathPicker(input, {
   });
   const root = el("div", { class: popover ? "path-picker path-picker-anchored" : "path-picker" },
     placeMode ? browse : el("div", { class: "inline-form" }, input, browse), panel);
-  // In popover mode Escape closes the popover wherever focus is in the picker (Browse…, the folder input or the
-  // panel), so it never reaches the editor or peek around it. Focus returns to Browse….
-  if (popover) {
-    root.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || event.isComposing || panel.hidden) return;
-      event.preventDefault();
-      event.stopPropagation();
-      close();
-      browse.focus();
-    });
-  }
   return root;
 }
 

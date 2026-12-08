@@ -248,6 +248,28 @@ test("entityForm header layout shows Unsaved while dirty and saves from the head
   assert.equal(unsaved.hidden, true);
 });
 
+test("entityForm opens a collapsed details that holds the invalid control", async () => {
+  const { body } = installFakeDom();
+  const amount = el("input", { type: "number", min: "1" });
+  const details = el("details", { class: "sub-section" }, el("summary", {}, "Advanced"), amount);
+  const panel = entityForm({ name: "n", sections: [details], save() {} });
+  body.append(panel.form);
+  assert.ok(!details.open);
+  await amount.fire("invalid", { target: amount });
+  assert.equal(details.open, true);
+});
+
+test("a new entityForm shows Unsaved from typed fields when no value comparison is given", async () => {
+  const { body } = installFakeDom();
+  const panel = entityForm({ name: null, sections: [], save() {} });
+  body.append(panel.form);
+  const unsaved = byClass(panel.form.children[0], "span", "unsaved");
+  assert.equal(unsaved.hidden, true);
+  panel.nameInput.value = "fresh";
+  await panel.nameInput.fire("input", { bubbles: true });
+  assert.equal(unsaved.hidden, false);
+});
+
 test("entityForm keeps Save in the header, disabled until something changes, and shows Create for new entries", () => {
   installFakeDom();
   const existing = entityForm({ name: "n", sections: [], save() {} });

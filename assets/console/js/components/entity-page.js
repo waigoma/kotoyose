@@ -305,6 +305,12 @@ export function entityForm({
   lead,
   sections);
   tracker.attach(form);
+  // A collapsed <details> hides its invalid controls from the browser's focus; open it so the message has a target.
+  form.addEventListener("invalid", (event) => {
+    for (let node = event.target?.parentElement; node && node !== form; node = node.parentElement) {
+      if (node.tagName === "DETAILS") node.open = true;
+    }
+  }, true);
   sync();
   return { form, tracker, isDirty: tracker.isDirty, status, nameInput, sync };
 }

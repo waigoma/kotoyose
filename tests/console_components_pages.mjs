@@ -1141,6 +1141,13 @@ test("model editor offers reset for catalog models and delete for config-only mo
   assert.ok(button("Delete", document.body));
 });
 
+test("model overlay keeps a Close panel button while its header is hidden", async () => {
+  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"]);
+  const close = document.body.all("button").find((node) => node.attributes["aria-label"] === "Close panel");
+  assert.ok(close, "the overlay can be closed by its button");
+  assert.equal(close.parent.hidden, false);
+});
+
 test("alias summary includes its compose effort", async () => {
   const reviewer = aliasConfig.aliases.reviewer;
   await mountAlias({ ...aliasConfig, aliases: { reviewer: { ...reviewer, compose: { ...reviewer.compose, effort: "high" } } } }, []);
