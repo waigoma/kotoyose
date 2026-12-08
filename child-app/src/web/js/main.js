@@ -31,7 +31,7 @@ bindNavigation((page, changed, previousPage) => {
   renderHandoff();
   updateHeartbeat();
   if (isPolicyPage(page) && !isPolicyPage(previousPage)) operate('policy-message', null, loadPolicy);
-  if (page === 'settings/mcp' && changed) operate('host-mcp-message', null, loadHostMcp);
+  if (page === 'mcp' && changed) operate('host-mcp-message', null, loadHostMcp);
   if (page === 'providers' && changed) enterProviders(refreshProviders);
   if (changed && page === 'settings/logs') enterLogs();
   if (changed && page === 'settings/startup') operate('idle-message', null, loadSettings);

@@ -273,7 +273,7 @@ export async function loadHostMcp() {
 byId('reload-policy').onclick = async () => {
   if (!isPolicyDirty() || await confirmPolicyDiscard()) {
     operate('policy-message', null, loadPolicy);
-    if (activePage === 'settings/mcp') operate('host-mcp-message', null, loadHostMcp);
+    if (activePage === 'mcp') operate('host-mcp-message', null, loadHostMcp);
   }
 };
 

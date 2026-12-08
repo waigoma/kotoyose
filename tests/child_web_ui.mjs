@@ -136,7 +136,7 @@ test('settings_sections_show_only_their_controls', async () => {
   ];
   const controls = sections.flatMap(([, , ...ids]) => ids);
   for (const [section, title, ...visibleIds] of sections) {
-    await ui.select('settings/' + section);
+    await ui.select(['folders', 'mcp'].includes(section) ? section : 'settings/' + section);
     await flush();
     assert.equal(ui.elements.get('settings-title').textContent, title);
     assert.ok(ui.elements.get('settings-lead').textContent.length > 0);
@@ -174,7 +174,7 @@ test('policy_sections_share_one_save_and_revision', async () => {
   await form.fire('change');
   assert.equal(save.disabled, false);
   assert.equal(ui.visible('policy-unsaved'), true);
-  await ui.select('settings/folders');
+  await ui.select('folders');
   assert.equal(ui.visible('policy-unsaved'), true);
   await get('roots').all('button')[0].fire('click');
   get('roots').all('input')[0].value = '/workspace';
@@ -207,7 +207,7 @@ test('closed_session_disables_every_control', async () => {
     assert.fail(path);
   });
   await flush();
-  await ui.select('settings/folders');
+  await ui.select('folders');
   await flush();
   const get = (id) => ui.elements.get(id);
   get('account-button').onclick();
@@ -246,7 +246,7 @@ test('a visible policy section heartbeats every minute and stops when hidden or 
     path: '/api/session', method: 'POST', authorization: undefined,
     credentials: 'omit', body: { code: 'open-code' },
   });
-  ui.select('settings/folders');
+  ui.select('folders');
   await flush();
   ui.elements.get('policy-form').fire('input');
   const policyReads = ui.requests.filter(({ path }) => path === '/api/policy').length;
@@ -289,7 +289,7 @@ test('a broken policy shows its error and allows a fresh save using its revision
       : [200, { revision: 'repaired-file-revision', warnings: ['Drive root warning'] }];
   });
   await flush();
-  ui.select('settings/folders');
+  ui.select('folders');
   await flush();
   assert.equal(ui.elements.get('policy-load-error').textContent, 'Invalid policy file');
   assert.equal(ui.elements.get('policy-inputs').disabled, false);
@@ -315,7 +315,7 @@ test('Workspace editors send the exact legacy policy request body', async () => 
     return method === 'GET' ? [200, policyRead(policy)] : [200, { revision: 'saved', warnings: [] }];
   });
   await flush();
-  ui.select('settings/folders');
+  ui.select('folders');
   await flush();
   const fill = (id, values) => {
     const inputs = ui.elements.get(id).all('input');
@@ -346,7 +346,7 @@ test('leaving_unsaved_policy_asks', async () => {
     return [200, policyRead()];
   });
   await flush();
-  ui.select('settings/folders');
+  ui.select('folders');
   await flush();
   const roots = ui.elements.get('roots');
   await roots.all('button')[0].fire('click');
@@ -354,12 +354,13 @@ test('leaving_unsaved_policy_asks', async () => {
   const [draft] = roots.all('input');
   draft.value = '/draft';
   const before = ui.requests.length;
-  for (const action of [ui.elements.get('reload-policy').onclick, () => ui.elements.get('settings-back').fire('click')]) {
+  for (const action of [ui.elements.get('reload-policy').onclick, () => ui.select('overview')]) {
     const pending = action();
     await ui.answerDialog(false);
     await pending;
     assert.equal(ui.requests.length, before);
     assert.equal(ui.elements.get('settings').hidden, false);
+    assert.equal(ui.current(), 'folders');
     assert.equal(roots.all('input')[0].value, '/draft');
   }
   const stop = ui.elements.get('menu-stop');
@@ -368,7 +369,7 @@ test('leaving_unsaved_policy_asks', async () => {
   await stopping;
   assert.equal(roots.all('input')[0].value, '/draft');
   assert.equal(ui.requests.length, before);
-  const leaving = ui.elements.get('settings-back').fire('click');
+  const leaving = ui.select('overview');
   await ui.answerDialog(true);
   await leaving;
   assert.equal(ui.elements.get('settings').hidden, true);
@@ -518,7 +519,7 @@ test('status recovery keeps the selected page and new enrollment needs open Over
   const visible = (page) => !ui.elements.get(page).hidden;
 
   await flush();
-  ui.select('settings/folders');
+  ui.select('folders');
   current = stopped;
   await poll();
   assert.equal(visible('overview'), true);
@@ -530,7 +531,7 @@ test('status recovery keeps the selected page and new enrollment needs open Over
 
   current = stopped;
   await poll();
-  ui.select('settings/folders');
+  ui.select('folders');
   await poll();
   assert.equal(visible('settings'), true);
 
@@ -651,7 +652,7 @@ test('Workspace approves and revokes the reviewed host MCP version', async () =>
     } }];
   });
   await flush();
-  ui.select('settings/mcp');
+  ui.select('mcp');
   await flush();
   assert.equal(ui.elements.get('host-mcp-card').hidden, false);
   const button = () => ui.elements.get('host-mcp-offers').all('button')[0];
@@ -684,7 +685,7 @@ test('Workspace shows a published stdio command as information only', async () =
     }];
   });
   await flush();
-  ui.select('settings/mcp');
+  ui.select('mcp');
   await flush();
   const details = ui.elements.get('host-mcp-offers').all('p')
     .find((node) => node.className === 'hint host-mcp-details').textContent;
@@ -716,7 +717,7 @@ test('Workspace shows stdio args, cwd, and env names without secret values', asy
     }];
   });
   await flush();
-  ui.select('settings/mcp');
+  ui.select('mcp');
   await flush();
   const details = ui.elements.get('host-mcp-offers').all('p')
     .find((node) => node.className === 'hint host-mcp-details').textContent;
@@ -745,7 +746,7 @@ test('Workspace shows all tools and a version-changed marker', async () => {
     }];
   });
   await flush();
-  ui.select('settings/mcp');
+  ui.select('mcp');
   await flush();
   const details = ui.elements.get('host-mcp-offers').all('p')
     .find((node) => node.className === 'hint host-mcp-details').textContent;
@@ -773,7 +774,7 @@ test('Workspace shows Kotoyose delegation and the delegate names', async () => {
     }];
   });
   await flush();
-  ui.select('settings/mcp');
+  ui.select('mcp');
   await flush();
   const details = ui.elements.get('host-mcp-offers').all('p')
     .find((node) => node.className === 'hint host-mcp-details').textContent;
@@ -1407,4 +1408,114 @@ test('selecting_a_provider_shows_its_detail', async () => {
   await flush();
   assert.equal(ui.providerButton('Claude').getAttribute('aria-current'), 'true');
   assert.deepEqual(detail.all('h2').map((heading) => heading.textContent), ['Claude']);
+});
+
+const navReply = ({ path, method }) => {
+  if (path === '/api/session') return [200, { token: 'session-token' }];
+  if (path === '/api/components') return [200, emptyComponents];
+  if (path === '/api/status') return [200, status];
+  if (path === '/api/policy') return [200, policyRead()];
+  assert.equal(path, '/api/host-mcp');
+  return [200, { enabled: false }];
+};
+const pagesIn = (name) => [...html.match(new RegExp(`<nav id="${name}"[\\s\\S]*?</nav>`))[0].matchAll(/data-page="([^"]+)"/g)]
+  .map(([, page]) => page);
+
+test('folders_and_mcp_are_main_nav_pages_not_settings', async () => {
+  const ui = await browser(navReply);
+  await flush();
+  assert.deepEqual(pagesIn('main-nav'), ['overview', 'providers', 'mcp', 'folders']);
+  assert.deepEqual(pagesIn('settings-nav'), [
+    'settings/connection', 'settings/updates', 'settings/startup',
+    'settings/sandbox', 'settings/local-llms', 'settings/session-history', 'settings/logs',
+  ]);
+  await ui.select('folders');
+  await flush();
+  assert.equal(ui.current(), 'folders');
+  assert.equal(ui.visible('main-nav'), true);
+  assert.equal(ui.visible('settings-nav'), false);
+  assert.equal(ui.visible('settings'), true);
+  assert.equal(ui.visible('policy-actions'), true);
+  assert.equal(ui.elements.get('settings-title').textContent, 'Folders');
+  assert.equal(ui.visible('roots'), true);
+  assert.equal(ui.visible('host-mcp-card'), false);
+  await ui.select('mcp');
+  await flush();
+  assert.equal(ui.current(), 'mcp');
+  assert.equal(ui.elements.get('settings-title').textContent, 'MCP servers');
+  assert.equal(ui.visible('roots'), false);
+  assert.equal(ui.visible('mcp'), true);
+  assert.equal(ui.visible('policy-actions'), true);
+});
+
+test('legacy settings/mcp and settings/folders keys open the main-nav pages', async () => {
+  const ui = await browser(navReply);
+  await flush();
+  await ui.go('settings/folders');
+  await flush();
+  assert.equal(ui.current(), 'folders');
+  assert.equal(ui.visible('roots'), true);
+  await ui.go('settings/mcp');
+  await flush();
+  assert.equal(ui.current(), 'mcp');
+  assert.equal(ui.elements.get('settings-title').textContent, 'MCP servers');
+  assert.equal(ui.visible('roots'), false);
+  await ui.go('settings/connection');
+  await flush();
+  assert.equal(ui.current(), 'settings/connection');
+  assert.equal(ui.visible('settings-nav'), true);
+  await ui.elements.get('settings-back').fire('click');
+  await flush();
+  assert.equal(ui.current(), 'mcp');
+});
+
+test('unsaved policy edits move freely between folders, MCP, and Settings policy pages but ask before leaving', async () => {
+  const ui = await browser(navReply);
+  await flush();
+  await ui.select('folders');
+  await flush();
+  await ui.elements.get('roots').all('button')[0].fire('click');
+  await flush();
+  ui.elements.get('roots').all('input')[0].value = '/draft';
+  await ui.elements.get('policy-form').fire('change');
+  assert.equal(ui.visible('policy-unsaved'), true);
+  await ui.select('mcp');
+  assert.equal(ui.current(), 'mcp');
+  await ui.select('settings/sandbox');
+  assert.equal(ui.current(), 'settings/sandbox');
+  assert.equal(ui.visible('policy-unsaved'), true);
+  const leaving = ui.select('overview');
+  await ui.answerDialog(false);
+  await leaving;
+  assert.equal(ui.current(), 'settings/sandbox');
+  const staying = ui.select('providers');
+  await ui.answerDialog(true);
+  await staying;
+  assert.equal(ui.current(), 'providers');
+  assert.equal(ui.visible('policy-unsaved'), false);
+});
+
+test('every Child page shares one centred width and the overview keeps no private width', () => {
+  const css = asset('style.css');
+  assert.match(css, /^\.child \.page \{ width: 100%; max-width: 880px; margin-inline: auto; \}$/m);
+  assert.doesNotMatch(css, /#overview \{[^}]*max-width/);
+  assert.doesNotMatch(css, /^#(?:settings|providers|folders|mcp)\s*\{[^}]*max-width/m);
+});
+
+test('sidebar foot truncates the connection text inside the sidebar and keeps the full text in a title', async () => {
+  const css = asset('style.css');
+  assert.match(css, /^\.child \.sidebar-foot, \.child \.account-trigger, \.child \.account-status, \.child \.account-identity \{ min-width: 0; \}$/m);
+  assert.match(css, /^\.child #account-name, \.child #connection-state \{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}$/m);
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    if (path === '/api/status') return [200, { ...status, link: { ...status.link, host: '192.0.2.10:8443' } }];
+    assert.equal(path, '/api/host-mcp');
+    return [200, { enabled: false }];
+  });
+  await flush();
+  const state = ui.elements.get('connection-state');
+  assert.equal(state.textContent, 'Connected to 192.0.2.10:8443');
+  assert.equal(state.getAttribute('title'), 'Connected to 192.0.2.10:8443');
 });
