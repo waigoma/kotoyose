@@ -11,7 +11,7 @@ import { normalizeConnections, NEW_CONNECTION } from "./helpers.js";
 import { declarationProviderId, driverProvider, providerEntries } from "./providers-model.js";
 import { providerList } from "./provider-list.js";
 import { renderProviderPane } from "./provider-pane.js";
-import { openConnectionPeek } from "./connection-peek.js";
+import { openConnectionPane } from "./connection-pane.js";
 
 const PROVIDERS = "#/providers";
 const DEFAULT_PROVIDER = "claude";
@@ -43,7 +43,6 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   if (!main.isConnected) return;
 
   const secrets = secretResult.value?.secrets || [];
-  const secretNames = secrets.map((secret) => secret.name);
   const setSecretNames = new Set(secrets.filter((secret) => secret.set !== false).map((secret) => secret.name));
   let declarations = declResult.value || { error: declResult.reason?.message || "Could not load data declarations." };
   let connections = normalizeConnections(config, connResult.value);
@@ -187,8 +186,8 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
       ...declarationOptions,
     }));
   } else if (resource === "connection" && connId) {
-    editor = openConnectionPeek(detail, [...entries.values()].flatMap((entry) => entry.connections), connId, {
-      providerId: selected, displayName: selectedEntry?.displayName, secretNames, setSecretNames, refresh, backHash: back,
+    editor = openConnectionPane(detail, connections, connId, {
+      providerId: selected, config, secrets, setSecretNames, refresh, backHash: back,
     });
   } else if (selectedEntry) {
     const declarationCard = declarationsByProvider.has(selected)

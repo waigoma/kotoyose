@@ -1,13 +1,12 @@
 import { api, encodeSegment } from "../../core/api.js";
 import { workspacePolicyFields } from "../../components/child-workspace.js";
-import { dot } from "../../components/badge.js";
+import { dot, statusChip } from "../../components/badge.js";
 import { el } from "../../core/dom.js";
 import { errorLine } from "../../components/states.js";
 import { trainingRiskLabel, timeLabel } from "../../core/format.js";
-import { createDirtyTracker, createSettingsDisclosure, openPeek, updatePeekBadge } from "../../components/peek.js";
+import { openPeek } from "../../components/peek.js";
 import { cliVersionLabel } from "../../components/provider-badges.js";
-import { connectionAuthBadge, CONNECTION_AUTH_LABELS } from "../../components/provider-connections.js";
-import { providerName } from "../../components/provider-names.js";
+import { connectionAuthBadge, connectionProviderId } from "../../components/provider-connections.js";
 import { NEW_CONNECTION } from "./helpers.js";
 import { renderQuotaRows } from "../../components/provider-quota.js";
 import { connectionForm } from "./connection-form.js";
@@ -69,78 +68,60 @@ function statusDetails(conn, setSecretNames) {
   ].filter(Boolean);
 }
 
-/** 接続の詳細を開く。戻り値の `update` は、入力中のフォームを保ったまま状態表示だけを差し替える。 */
-export function openConnectionPeek(mount, connections, selectedConnId, { providerId, displayName, secretNames, setSecretNames, refresh, backHash }) {
+export function openConnectionPane(detailPane, connections, selectedConnId, { providerId, config, secrets, setSecretNames, refresh, backHash }) {
   const isNew = selectedConnId === NEW_CONNECTION;
-  const conn = isNew ? null : connections.find((c) => c.id === selectedConnId && c.providerId === providerId);
+  const conn = isNew ? null : connections.find((c) => c.id === selectedConnId && connectionProviderId(c, config) === providerId);
   if (!isNew && !conn) {
     openPeek({
       titleMono: true,
       title: selectedConnId,
       subtitle: "Not found",
-      body: el("div", { class: "stack" },
-        errorLine(`Connection "${selectedConnId}" was not found.`),
-        el("a", { href: backHash }, "Back to providers")),
-      mount,
+      body: errorLine(`Connection "${selectedConnId}" was not found.`),
+      mount: detailPane,
     });
     return;
   }
-  const routes = isNew ? [] : (conn.routes || []);
-  const formTracker = createDirtyTracker();
-  let settingsDisclosure = null;
-  const form = connectionForm(conn, isNew, secretNames, connections, refresh, formTracker, {
-    defaultProvider: providerId,
-    backHash,
-    onError: () => {
-      if (settingsDisclosure) settingsDisclosure.open();
-    },
+  const statusView = (current) => ({
+    ...current, provider: current.provider || providerId, kind: current.kind || current.auth?.kind,
   });
-  settingsDisclosure = createSettingsDisclosure({
-    title: "Settings",
-    open: true,
-    content: form,
-    form,
-  });
-
-  const sections = [];
+  const initial = conn && statusView(conn);
+  const badge = initial ? el("span", {}, statusChip(connectionAuthBadge(initial, setSecretNames))) : null;
+  const editor = connectionForm(conn, { secrets, connections, refresh, defaultProvider: providerId, backHash, badge });
+  const sections = [editor.header, editor.form];
   let auth = null;
   let statusBody = null;
-  let headerBadge = null;
-  if (!isNew) {
-    headerBadge = connectionAuthBadge(conn, setSecretNames);
+  if (conn) {
     const checkStatus = el("p", { class: "error small", role: "alert" });
     const headControls = el("div", { class: "chips" }, probeConnectionControl(conn.id, refresh, checkStatus));
-    statusBody = el("div", { class: "peek-status" }, statusDetails(conn, setSecretNames));
+    statusBody = el("div", { class: "peek-status" }, statusDetails(initial, setSecretNames));
     sections.push(el("div", { class: "sub-section" },
       el("div", { class: "sub-head" },
         el("h3", { class: "sub-title" }, "Status"),
         headControls),
       checkStatus,
       statusBody));
-    if (conn.kind === "subscription") {
-      auth = connectionAuthSection(conn, async () => {
+    if (initial.kind === "subscription") {
+      auth = connectionAuthSection(initial, async () => {
         await api.probeConnection(conn.id);
         await refresh();
       });
       sections.push(auth.node);
     }
+    const routes = conn.routes || [];
     sections.push(el("div", { class: "sub-section" },
       el("div", { class: "sub-head" },
-        el("h3", { class: "sub-title" }, "Aliases using this connection"),
+        el("h3", { class: "sub-title" }, "Used by"),
         el("span", { class: "mono small muted" }, String(routes.length))),
       routes.length
-        ? el("div", { class: "chips" }, routes.map((r) => el("a", { class: "chip", href: `#/aliases/${encodeSegment(r)}` }, r)))
+        ? el("div", { class: "chips" }, routes.map((route) => el("a", { class: "chip", href: `#/aliases/${encodeSegment(route)}` }, route)))
         : el("span", { class: "hint" }, "No alias references this connection.")));
   }
-  sections.push(settingsDisclosure.details);
   openPeek({
-    titleMono: true,
     title: isNew ? "New connection" : conn.id,
-    subtitle: isNew ? "Account login, API key secret, or custom endpoint" : `${providerName(providerId, { displayName }).product} · ${CONNECTION_AUTH_LABELS[conn.kind] || conn.kind}`,
-    badge: headerBadge,
-    body: sections,
-    mount,
-    isDirty: () => formTracker.isDirty(),
+    body: el("div", { class: "form" }, sections),
+    mount: detailPane,
+    hideHead: true,
+    isDirty: editor.isDirty,
     onDispose: () => auth?.teardown(),
   });
   let shown = JSON.stringify(conn?.state);
@@ -150,9 +131,10 @@ export function openConnectionPeek(mount, connections, selectedConnId, { provide
       const state = JSON.stringify(next?.state);
       if (!next || state === shown || !statusBody?.isConnected) return;
       shown = state;
-      statusBody.replaceChildren(...statusDetails(next, setSecretNames));
-      updatePeekBadge(connectionAuthBadge(next, setSecretNames));
-      auth?.update(next);
+      const current = statusView(next);
+      statusBody.replaceChildren(...statusDetails(current, setSecretNames));
+      badge.replaceChildren(statusChip(connectionAuthBadge(current, setSecretNames)));
+      auth?.update(current);
     },
   };
 }

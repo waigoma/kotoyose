@@ -3,7 +3,9 @@ import { el } from "../../core/dom.js";
 import { childHomeFolderLoader } from "../../components/place-folder-loader.js";
 import { pathPicker } from "../../components/path-picker.js";
 import { field, textInput, validateName, selectInput, setSelectChoices } from "../../components/form.js";
-import { deleteControl } from "../../components/confirm.js";
+import { createDirtyTracker } from "../../components/peek.js";
+import { editorHeader, moreMenu } from "../../components/settings-parts.js";
+import { errorLine } from "../../components/states.js";
 import { connectionHash, connectionProviderId } from "../../components/provider-connections.js";
 import { NEW_CONNECTION } from "./helpers.js";
 
@@ -38,21 +40,29 @@ export async function loadMachineChoices(select, loadChildren = () => api.childr
   setSelectChoices(select, [...HOST_MACHINES, ...childChoices], { staleLabel: machineLabel });
 }
 
-export function connectionForm(conn, isNew, secretNames, connections, refresh, tracker, { onError = null, defaultProvider = "", backHash = "#/providers" } = {}) {
+export function connectionForm(conn, { secrets, connections, refresh, defaultProvider, backHash, badge }) {
+  const isNew = conn === null;
   const start = conn || {};
   const auth = start.auth || { kind: "subscription" };
-  const provider = isNew ? (start.provider || start.profile || defaultProvider || "claude") : (Object.hasOwn(start, "profile") ? (start.profile ?? "") : (start.provider ?? ""));
+  const provider = isNew
+    ? defaultProvider || "claude"
+    : (Object.hasOwn(start, "profile") ? start.profile : start.provider) ?? "";
   const id = textInput(isNew ? suggestConnectionId(provider, auth.kind, "config_dir", connections) : start.id, { required: true, disabled: !isNew, "aria-label": "Connection ID" });
-  const driver = selectInput(start.driver || ({ claude: "claude", codex: "codex", openai: "openai", openai_compat: "openai" }[provider] || "acp"), ["claude", "codex", "acp", "openai"]);
+  const driver = selectInput(start.driver || ({ claude: "claude", codex: "codex", openai: "openai", openai_compat: "openai" }[provider] || "acp"), ["claude", "codex", "acp", "openai"], { "aria-label": "Driver" });
   const profile = textInput(provider, { "aria-label": "Provider declaration" });
   const placement = selectInput(start.on || "local", HOST_MACHINES, { required: true, "aria-label": "Machine" },
     { staleLabel: machineLabel });
   loadMachineChoices(placement);
-  const kind = selectInput(auth.kind, ["subscription", "api_key", "local_llm"]);
+  const kind = selectInput(auth.kind, ["subscription", "api_key", "local_llm"], { "aria-label": "Authentication" });
   const configDir = textInput(auth.config_dir || "");
   const home = textInput(auth.home || "");
-  const secret = textInput(auth.secret || "", { list: "connection-secret-names", autocomplete: "off" });
-  const env = textInput(auth.env || "", { placeholder: "API_KEY_ENV_NAME" });
+  const secretChoices = secrets.map(({ name, set }) => ({
+    value: name, label: set === false ? `${name} (not set)` : name,
+  }));
+  const secret = selectInput(auth.secret || (isNew ? secretChoices[0]?.value : null) || "", [
+    ...secretChoices, { value: "", label: "Environment variable…" },
+  ], { "aria-label": "Secret name" }, { staleLabel: (name) => `${name} (not set)` });
+  const env = textInput(auth.env || "", { placeholder: "API_KEY_ENV_NAME", "aria-label": "Environment variable" });
   const baseUrl = textInput(auth.base_url || "", { placeholder: "https://api.example.com/v1" });
   const dataPolicy = selectInput(start.data_policy === "trains" ? "training_allowed" : start.data_policy || "no_training", ["no_training", "training_allowed", "unknown"]);
   const showQuota = el("input", { type: "checkbox", checked: start.show_quota !== false });
@@ -83,11 +93,14 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
   };
   placement.addEventListener("change", syncPathPickers);
   syncPathPickers();
-  const keyFields = [field("Secret name", secret), field("Environment variable", env)];
+  const secretField = field("Secret name", secret);
+  const manageSecrets = el("div", { class: "wide" }, el("a", { href: "#/settings/secrets" }, "Manage Secrets"));
+  const envField = field("Environment variable", env);
   const endpointField = field("Base URL", baseUrl);
   const sync = () => {
     pathFields.forEach(({ node }) => { node.hidden = kind.value !== "subscription"; });
-    keyFields.forEach((node) => { node.hidden = kind.value !== "api_key"; });
+    secretField.hidden = manageSecrets.hidden = kind.value !== "api_key";
+    envField.hidden = kind.value !== "api_key" || Boolean(secret.value);
     endpointField.hidden = kind.value === "subscription";
     baseUrl.required = kind.value === "local_llm";
   };
@@ -102,6 +115,7 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
     suggestedDir = eligible && name ? `~/.local/share/kotoyose/auth/${name}` : "";
     configDir.value = suggestedDir;
   };
+  secret.addEventListener("change", sync);
   configDir.addEventListener("input", () => { configDirEdited = true; });
   home.addEventListener("input", syncConfigDir);
   id.addEventListener("input", syncConfigDir);
@@ -114,36 +128,89 @@ export function connectionForm(conn, isNew, secretNames, connections, refresh, t
   });
   sync();
   syncConfigDir();
-  const status = el("p", { class: "error", role: "alert" });
-  const save = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create connection" : "Save changes");
-  const remove = isNew ? null : deleteControl({ label: "Delete connection", onDelete: () => api.deleteConnection(start.id), status, backHash, onDeleted: () => tracker.markClean(), setBusy: (busy) => { save.disabled = busy; } });
-  const form = el("form", { class: "form", onsubmit: async (event) => {
+  const formId = "provider-connection-form";
+  const status = errorLine();
+  const save = el("button", { class: "btn btn-primary", type: "submit", form: formId }, isNew ? "Create" : "Save");
+  const unsaved = el("span", { class: "unsaved", role: "status" }, "Unsaved");
+  const optional = (input) => input.value.trim() || null;
+  const readBody = () => ({
+    driver: driver.value, provider: optional(profile), on: placement.value.trim(),
+    auth: kind.value === "subscription" ? { kind: "subscription", config_dir: optional(configDir), home: optional(home) }
+      : kind.value === "api_key" ? {
+        kind: "api_key", secret: secret.value || null,
+        ...(secret.value ? {} : { env: optional(env) }), base_url: optional(baseUrl),
+      } : { kind: "local_llm", base_url: baseUrl.value.trim() },
+    data_policy: dataPolicy.value, show_quota: showQuota.checked,
+  });
+  const snapshot = (body) => JSON.stringify([id.value.trim(), body]);
+  let baseline = snapshot(readBody());
+  let busy = false;
+  const tracker = createDirtyTracker(null, { isChanged: () => snapshot(readBody()) !== baseline });
+  const syncActions = () => {
+    const dirty = tracker.isDirty();
+    save.disabled = busy || (!isNew && !dirty);
+    unsaved.hidden = !dirty;
+  };
+  tracker.onChange(syncActions);
+  const setBusy = (value) => { busy = value; syncActions(); };
+  const remove = isNew ? null : moreMenu([{
+    label: "Delete",
+    danger: true,
+    onSelect: async () => {
+      if (busy) throw new Error("A save is in progress.");
+      setBusy(true);
+      try {
+        await api.deleteConnection(start.id);
+        tracker.release();
+        location.hash = backHash;
+      } finally {
+        setBusy(false);
+      }
+    },
+  }]);
+  const header = editorHeader({
+    name: el("h2", { class: "editor-name mono" }, isNew ? "New connection" : start.id),
+    badge,
+    status,
+    actions: [unsaved, save, remove],
+  });
+  const form = el("form", { id: formId, class: "form", onsubmit: async (event) => {
     event.preventDefault();
     if (save.disabled) return;
     const target = validateName(id.value, isNew);
-    const fail = (message) => { status.textContent = message; onError?.(); };
-    if (target.error || target.name === NEW_CONNECTION) { fail(target.error || '"new" is reserved.'); return; }
-    if (!/^(local|isolated|child:[A-Za-z0-9_.-]+)$/.test(placement.value.trim())) { fail("Choose a machine."); return; }
-    const optional = (input) => input.value.trim() || null;
-    const authBody = kind.value === "subscription" ? { kind: "subscription", config_dir: optional(configDir), home: optional(home) }
-      : kind.value === "api_key" ? { kind: "api_key", secret: optional(secret), env: optional(env), base_url: optional(baseUrl) }
-        : { kind: "local_llm", base_url: baseUrl.value.trim() };
-    save.disabled = true;
+    if (target.error || target.name === NEW_CONNECTION) {
+      status.textContent = target.error || '"new" is reserved.';
+      return;
+    }
+    const body = readBody();
+    if (!/^(local|isolated|child:[A-Za-z0-9_.-]+)$/.test(body.on)) {
+      status.textContent = "Choose a machine.";
+      return;
+    }
+    const submitted = snapshot(body);
+    setBusy(true);
     status.textContent = "";
     try {
-      const body = {
-        driver: driver.value, provider: optional(profile), on: placement.value.trim(),
-        auth: authBody, data_policy: dataPolicy.value, show_quota: showQuota.checked,
-      };
       await api.putConnection(target.name, body);
-      tracker.markClean();
-      if (isNew) location.hash = connectionHash(target.name, connectionProviderId(body));
-      else await refresh();
-    } catch (error) { fail(error.message); }
-    finally { save.disabled = false; }
-  } }, el("div", { class: "form-grid" }, field("Connection ID", id), field("Driver", driver), field("Provider declaration", profile), field("Machine", placement), field("Authentication", kind), ...pathFields.map(({ node }) => node), ...keyFields, endpointField, field("Data policy", dataPolicy), field("Show quota on Dashboard", showQuota)),
-    el("datalist", { id: "connection-secret-names" }, secretNames.map((name) => el("option", { value: name }))),
-    status, el("div", { class: "form-actions" }, remove, save));
+      baseline = submitted;
+      if (!form.isConnected) return;
+      if (isNew) {
+        tracker.release();
+        location.hash = connectionHash(target.name, connectionProviderId(body));
+      } else if (!tracker.isDirty()) {
+        await refresh();
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      setBusy(false);
+    }
+  } }, el("div", { class: "form-grid" },
+    isNew ? field("Connection ID", id) : null, field("Driver", driver), field("Provider declaration", profile),
+    field("Machine", placement), field("Authentication", kind), ...pathFields.map(({ node }) => node),
+    secretField, envField, manageSecrets, endpointField, field("Data policy", dataPolicy),
+    field("Show quota on Dashboard", showQuota)));
   tracker.attach(form);
-  return form;
+  syncActions();
+  return { form, header, isDirty: tracker.isDirty };
 }

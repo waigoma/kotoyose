@@ -55,9 +55,12 @@ export function providerEntries(connections, config, declarationsByProvider, mac
     const projected = { ...conn, provider: conn.provider || id, kind };
     const badge = isExpiredByTimestamp(conn.state) ? { tone: "negative", label: "expired" } : connectionAuthBadge(projected, setSecretNames);
     const attention = connectionAttention(projected, setSecretNames);
+    const secret = conn.auth?.secret || conn.secret || "";
+    const env = (secret.startsWith("env:") ? secret.slice(4) : null) || conn.auth?.env || conn.env;
+    const keySource = secret && !secret.startsWith("env:") ? secret : env ? `env: ${env}` : "";
     const view = {
       ...projected, providerId: id, badge, attention, authLabel: CONNECTION_AUTH_LABELS[kind] || kind,
-      keySource: kind === "api_key" ? (conn.secret || conn.auth?.secret || conn.env || conn.auth?.env || "").replace(/^env:/, "") : "",
+      keySource: kind === "api_key" ? keySource : "",
     };
     entryFor(id).connections.push(view);
     const driver = DRIVER_IDS[conn.driver] || conn.driver;

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { api } from "../assets/console/js/core/api.js";
 import { el } from "../assets/console/js/core/dom.js";
 import { parseHash } from "../assets/console/js/core/router.js";
-import { destroyPeek } from "../assets/console/js/components/peek.js";
+import { confirmDiscardChanges, destroyPeek, isPeekDirty } from "../assets/console/js/components/peek.js";
 import { renderDashboard } from "../assets/console/js/pages/dashboard/index.js";
 import { renderProviders } from "../assets/console/js/pages/providers/index.js";
 import { installFakeDom } from "./support/fake-dom.mjs";
@@ -16,7 +16,7 @@ const sub = (id, provider, auth, on = "local") => ({
   on, state: { auth },
 });
 const providerOrder = ["claude", "codex", "openai_compat", "antigravity", "cursor", "grok", "fixture"];
-const config = { settings: { provider_order: providerOrder }, catalog: { drivers: {
+const config = { aliases: { "claude/review": { connection: "claude-sub" } }, settings: { provider_order: providerOrder }, catalog: { drivers: {
   "claude.agent-sdk": { provider: "claude", places: { local: {} } },
 } } };
 const declarationCatalog = {
@@ -105,7 +105,7 @@ test("provider pane shows connection facts, host information and declarations", 
   assert.match(row("claude-sub").textContent, /claude-sub.*Login.*local.*logged out/);
   assert.equal(row("claude-sub").getAttribute("href"), "#/providers/claude/connection/claude-sub");
   assert.match(row("claude-key").textContent, /API key.*team-key/);
-  assert.match(row("claude-env").textContent, /API key.*CLAUDE_KEY/);
+  assert.match(row("claude-env").textContent, /API key.*env: CLAUDE_KEY/);
   assert.match(row("claude-win").textContent, /child:win/);
   const add = detail().all("a").find((link) => link.textContent === "+ New connection");
   assert.equal(add.getAttribute("href"), "#/providers/claude/connection/new");
@@ -198,12 +198,105 @@ test("existing login and cancel work in the connection pane", async () => {
     return { status: "cancelled" };
   };
   await show("#/providers/claude/connection/claude-sub");
+  const header = classes("editor-header", "div", detail())[0];
+  assert.equal(header.all("h2")[0].textContent, "claude-sub");
+  assert.equal(button("Save", header).disabled, true);
+  assert.equal(classes("detail-back", "a", detail())[0].textContent, "← Claude Code");
+  assert.equal(classes("peek-backdrop", "div", document.body).length, 0);
+  assert.match(detail().textContent, /Used by/);
+  assert.ok(detail().all("a").some((link) => link.getAttribute("href") === "#/aliases/claude%2Freview"));
   await button("Log in", detail()).fire("click");
   assert.match(detail().textContent, /Open sign-in link/);
   await button("Cancel", detail()).fire("click");
   assert.match(detail().textContent, /Cancelled/);
   assert.deepEqual(requests, [["start", "claude-sub"], ["cancel", "claude-sub", "session"]]);
+  await show("#/providers/codex/connection/codex-sub");
+  await button("Re-authenticate", detail()).fire("click");
+  await button("Cancel", detail()).fire("click");
+  assert.deepEqual(requests.slice(-2), [["start", "codex-sub"], ["cancel", "codex-sub", "session"]]);
+  api.probeConnection = async (id) => requests.push(["probe", id]);
+  await button("Check now", detail()).fire("click");
+  assert.deepEqual(requests.at(-1), ["probe", "codex-sub"]);
+  api.deleteConnection = async (id) => requests.push(["delete", id]);
+  await change(control("input", "Provider declaration"), "draft");
+  assert.equal(isPeekDirty(), true);
+  await button("⋯", detail()).fire("click");
+  await button("Delete", document.body).fire("click");
+  await button("Confirm delete", document.body).fire("click");
+  assert.deepEqual(requests.at(-1), ["delete", "codex-sub"]);
+  assert.equal(location.hash, "#/providers/codex");
+  assert.equal(isPeekDirty(), false);
   destroyPeek();
+});
+
+const control = (tag, label) => {
+  const node = detail().all(tag).find((item) => item.getAttribute("aria-label") === label);
+  assert.ok(node, `Missing control: ${label}`);
+  return node;
+};
+const change = async (node, value) => {
+  node.value = value;
+  await node.fire("change", new Event("change", { bubbles: true }));
+};
+const submit = async () => {
+  const save = button("Save", detail());
+  assert.equal(save.disabled, false);
+  const form = detail().all("form").find((node) => node.getAttribute("id") === save.getAttribute("form"));
+  assert.ok(form);
+  await form.fire("submit", { preventDefault() {} });
+};
+
+test("the inline API key editor selects shared Secrets or an environment variable", async () => {
+  rows = moreConnections;
+  api.secrets = async () => ({ secrets: [{ name: "team-key", set: true }, { name: "backup", set: false }] });
+  const writes = [];
+  api.putConnection = async (...args) => writes.push(args);
+  await show("#/providers/claude/connection/claude-env");
+  const secret = control("select", "Secret name");
+  const env = control("input", "Environment variable");
+  assert.deepEqual(secret.all("option").map((node) => node.textContent), [
+    "team-key", "backup (not set)", "Environment variable…",
+  ]);
+  assert.equal(env.parentNode.hidden, false);
+  await change(secret, "team-key");
+  assert.equal(env.parentNode.hidden, true);
+  assert.equal(detail().all("a").find((node) => node.textContent === "Manage Secrets").getAttribute("href"), "#/settings/secrets");
+  await submit();
+  assert.deepEqual(writes.at(-1)[1].auth, { kind: "api_key", secret: "team-key", base_url: null });
+
+  await change(secret, secret.all("option").at(-1).value);
+  assert.equal(env.parentNode.hidden, false);
+  await change(env, "REPLACEMENT_KEY");
+  await submit();
+  assert.deepEqual(writes.at(-1)[1].auth, { kind: "api_key", secret: null, env: "REPLACEMENT_KEY", base_url: null });
+});
+
+test("a missing Secret stays selected and untouched editors leave without PUT or discard", async () => {
+  rows = moreConnections;
+  api.secrets = async () => ({ secrets: [] });
+  const writes = [];
+  api.putConnection = async (...args) => writes.push(args);
+  const hash = "#/providers/claude/connection/claude-key";
+  await show(hash);
+  assert.equal(control("select", "Secret name").value, "team-key");
+  assert.equal(control("select", "Secret name").all("option")[0].textContent, "team-key (not set)");
+  assert.equal(isPeekDirty(), false);
+  assert.equal(await confirmDiscardChanges(), true);
+  await show(classes("detail-back", "a", detail())[0].getAttribute("href"));
+  assert.deepEqual(writes, []);
+
+  await show(hash);
+  await change(control("input", "Provider declaration"), "claude-cli");
+  await submit();
+  assert.deepEqual(writes.at(-1)[1].auth, { kind: "api_key", secret: "team-key", base_url: null });
+
+  await show("#/providers/claude/connection/new");
+  await change(control("select", "Authentication"), "api_key");
+  const select = control("select", "Secret name");
+  assert.equal(select.value, select.all("option")[0].value);
+  assert.equal(select.all("option")[0].textContent, "Environment variable…");
+  assert.equal(control("input", "Environment variable").parentNode.hidden, false);
+  assert.ok(detail().all("a").some((node) => node.textContent === "Manage Secrets"));
 });
 
 test("direct HTTP connections share a provider and the dashboard links open its editor", async () => {
