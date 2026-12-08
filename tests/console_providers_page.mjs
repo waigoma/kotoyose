@@ -117,18 +117,105 @@ test("provider pane shows connection facts, host information and declarations", 
   await show("#/providers/openai_compat");
   assert.match(detail().textContent, /OpenAI-compatible API.*Any endpoint.*Calls the HTTP API directly\./);
   assert.match(row("endpoint").textContent, /Local LLM/);
-  assert.doesNotMatch(detail().textContent, /On this host|No data declarations are loaded|Configuration warnings/);
+  assert.doesNotMatch(detail().textContent, /On this host|Offered to children|Configuration warnings/);
   assert.equal(main.all("h3").filter((heading) => heading.textContent === "Configuration warnings").length, 1);
   assert.match(main.textContent, /A declaration was skipped/);
   await show("#/providers/grok");
   assert.match(detail().textContent, /No connections yet.*Offered to children.*Grok Build/);
   assert.ok(button("Offer to children"));
   await show("#/providers/fixture");
-  assert.ok(button("Edit"));
-  await show("#/providers/custom/new");
-  assert.match(detail().textContent, /Create custom provider/);
-  const builder = detail().all("div").find((node) => node.getAttribute("id") === "declaration-builder");
-  assert.equal(builder.hidden, false);
+  assert.match(detail().textContent, /Offered to children.*Offered.*Custom.*Technical details/);
+  const edit = detail().all("a").find((link) => link.textContent === "Edit");
+  assert.equal(edit.getAttribute("href"), "#/providers/custom/fixture");
+  assert.ok(button("Stop offering", detail()));
+  assert.doesNotMatch(main.textContent, /Optional CLI providers for children/);
+  await show(edit.getAttribute("href"));
+  assert.equal(detail().all("h2")[0].textContent, "Fixture CLI");
+  assert.ok(button("Save", classes("editor-header", "div", detail())[0]));
+
+  const create = list().all("a").find((link) => link.textContent === "+ Custom provider");
+  await show(create.getAttribute("href"));
+  assert.equal(detail().all("h2")[0].textContent, "New custom provider");
+  assert.ok(button("Create", classes("editor-header", "div", detail())[0]));
+  assert.equal(classes("decl-builder", "div", detail())[0].hidden, false);
+});
+
+test("custom declarations keep their own route and follow their provider's connection state", async () => {
+  const document = JSON.stringify({
+    schema: "kotoyose.provider-data/1",
+    identity: { id: "example-decl", profile_id: "example-cli", display_name: "Example CLI", publisher: "Example" },
+  }, null, 2);
+  const saved = { id: "example-decl", profile_id: "example-cli", display_name: "Example CLI", publisher: "Example",
+    platforms: [{ platform: "linux-x64", max_capability: "mcp", has_pinned: true }], filename: "example-decl.json", document };
+  let catalog = declarationCatalog;
+  const uploads = [];
+  const removals = [];
+  const bumps = [];
+  const preview = document.replace("Example CLI", "Preview CLI");
+  api.providerDeclarations = async () => catalog;
+  api.uploadProviderDeclaration = async (bytes) => {
+    uploads.push(new TextDecoder().decode(bytes));
+    catalog = { ...catalog, declarations: [saved] };
+    return catalog;
+  };
+  api.deleteProviderDeclaration = async (filename) => {
+    removals.push(filename);
+    catalog = { ...catalog, declarations: [] };
+    return catalog;
+  };
+  api.bumpProviderDeclarationVersion = async (id, body) => {
+    bumps.push({ id, body });
+    return { document: preview };
+  };
+  const editor = () => detail().all("textarea").find((node) => node.getAttribute("aria-label") === "Declaration JSON");
+  const group = (name) => list().all("section").find((node) => node.getAttribute("aria-label") === name);
+  try {
+    rows = fixture;
+    await show("#/providers/custom/new");
+    await button("JSON editor").fire("click");
+    editor().value = document;
+    await button("Create").fire("click");
+    assert.equal(location.hash, "#/providers/example-cli");
+
+    await show(location.hash);
+    assert.match(group("Not set up").textContent, /Example CLI.*Custom.*0/);
+    assert.match(detail().textContent, /Offered to children.*Example · Custom.*linux-x64 · mcp/);
+    const edit = detail().all("a").find((link) => link.textContent === "Edit");
+    assert.equal(edit.getAttribute("href"), "#/providers/custom/example-decl");
+
+    rows = [...fixture, sub("example-sub", "example-cli", "ok")];
+    await show(edit.getAttribute("href"));
+    assert.match(group("Ready").textContent, /Example CLI.*Custom.*1/);
+    assert.deepEqual(uploads, [document], "opening the edit route does not write");
+    assert.equal(detail().all("h2")[0].textContent, "Example CLI");
+    await button("Save").fire("click");
+    assert.deepEqual(uploads, [document, document], "saving an untouched edit preserves the original bytes");
+    assert.equal(location.hash, "#/providers/example-cli");
+
+    await show(location.hash);
+    await button("Bump version").fire("click");
+    detail().all("input").find((input) => input.getAttribute("name") === "bump_version").value = "2.0.0";
+    await button("Fetch & preview JSON").fire("click");
+    assert.deepEqual(bumps, [{ id: "example-decl", body: { version: "2.0.0", apply: false } }]);
+    assert.equal(location.hash, edit.getAttribute("href"));
+    await show(location.hash);
+    assert.equal(editor().value, preview);
+    assert.equal(button("JSON editor").getAttribute("aria-pressed"), "true");
+    assert.equal(uploads.length, 2);
+
+    await show("#/providers/example-cli");
+    await button("Stop offering").fire("click");
+    assert.deepEqual(removals, []);
+    await button("Confirm stop offering").fire("click");
+    assert.deepEqual(removals, ["example-decl.json"]);
+    assert.equal(location.hash, "#/providers/example-cli");
+    assert.doesNotMatch(detail().textContent, /Offered to children/);
+    assert.equal(detail().all("h2")[0].textContent, "example-cli");
+    assert.match(group("Ready").textContent, /example-cli.*Custom.*1/i);
+  } finally {
+    rows = fixture;
+    api.providerDeclarations = async () => declarationCatalog;
+  }
 });
 
 test("check now checks only this provider and provider order saves a swap", async () => {

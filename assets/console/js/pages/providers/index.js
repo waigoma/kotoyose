@@ -6,7 +6,8 @@ import { emptyState, errorLine } from "../../components/states.js";
 import { orderedProviderIds } from "../../components/provider-badges.js";
 import { connectionHash, connectionProviderId, providerHash } from "../../components/provider-connections.js";
 import { canonicalProviderId, providerName } from "../../components/provider-names.js";
-import { declarationCatalogNotices, mountDeclarationCatalog } from "./declarations.js";
+import { declarationCatalogNotices, declarationEditorHash, offeredDeclarations } from "./declarations.js";
+import { declarationEditor } from "./declaration-editor.js";
 import { normalizeConnections, NEW_CONNECTION } from "./helpers.js";
 import { declarationProviderId, driverProvider, providerEntries } from "./providers-model.js";
 import { providerList } from "./provider-list.js";
@@ -16,10 +17,11 @@ import { openConnectionPane } from "./connection-pane.js";
 const PROVIDERS = "#/providers";
 const DEFAULT_PROVIDER = "claude";
 const ALL_CONNECTIONS = Symbol();
+let pendingPreview;
 
 function redirectFor(rest, query, connections, config, entries) {
   const [id, resource] = rest;
-  if (id === "connection" && resource) {
+  if (id === "connection" && resource && rest.length === 2) {
     const conn = connections.find((conn) => conn.id === resource);
     const provider = conn ? connectionProviderId(conn, config) : query?.get("provider") || DEFAULT_PROVIDER;
     return connectionHash(resource, provider);
@@ -37,6 +39,9 @@ function redirectFor(rest, query, connections, config, entries) {
 export async function renderProviders(main, { config, rest, query, refresh }) {
   const [selected, resource, connId] = rest;
   const custom = selected === "custom" && Boolean(resource) && !connId;
+  const create = custom && resource === "new" && !query?.has("edit");
+  const preview = custom && pendingPreview?.hash === location.hash ? pendingPreview.document : undefined;
+  pendingPreview = undefined;
   const [connResult, secretResult, declResult] = await Promise.allSettled([
     api.connections({ cached: true }), api.secrets(), api.providerDeclarations(),
   ]);
@@ -50,11 +55,10 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   let machineError = null;
   let tools = [];
   let connectionIds;
-  let declarationsByProvider;
   const declarationId = (item) => declarationProviderId(item, connectionIds);
   function collectEntries() {
     connectionIds = new Set(connections.map((conn) => connectionProviderId(conn, config)));
-    declarationsByProvider = new Map();
+    const declarationsByProvider = new Map();
     for (const item of [...(declarations.bundled || []), ...(declarations.declarations || [])]) {
       const id = declarationId(item);
       if (id) declarationsByProvider.set(id, item);
@@ -68,7 +72,12 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
     return;
   }
 
-  const list = providerList(selected);
+  const editRow = custom && !create
+    ? (declarations.declarations || []).find((row) => row.id === resource && row.status !== "invalid")
+      || (preview !== undefined ? (declarations.bundled || []).find((row) => row.id === resource) : undefined)
+    : undefined;
+  const editProvider = editRow && declarationId(editRow);
+  const list = providerList(editProvider || selected);
   let order = config.settings?.provider_order || [];
   const ordered = () => orderedProviderIds(entries.keys(), { settings: { provider_order: order } });
   const updateList = () => list.update(ordered().map((id) => entries.get(id)).filter(Boolean));
@@ -81,11 +90,13 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
 
   const selectedEntry = entries.get(selected);
   const providerBack = selected ? providerHash(selected) : PROVIDERS;
-  const back = resource === "connection" ? providerBack : PROVIDERS;
-  const backLabel = resource === "connection" ? (selectedEntry?.product || providerName(selected).product) : "Providers";
+  const connectionEditor = resource === "connection" && connId;
+  const back = connectionEditor ? providerBack : editProvider ? providerHash(editProvider) : PROVIDERS;
+  const backLabel = connectionEditor ? (selectedEntry?.product || providerName(selected).product)
+    : entries.get(editProvider)?.product || "Providers";
   const detail = el("section", { class: "entity-detail-pane" },
     selected ? el("a", {
-      class: resource === "connection" ? "detail-back provider-connection-back" : "detail-back",
+      class: connectionEditor ? "detail-back provider-connection-back" : "detail-back",
       href: back,
     }, `← ${backLabel}`) : null);
   const split = el("div", { class: selected ? "entity-split has-selection" : "entity-split" }, list.node, detail);
@@ -94,7 +105,7 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
   status.classList.add("provider-status");
   const checkAll = el("button", { class: "btn btn-sm", type: "button", onclick: () => runCheck(ALL_CONNECTIONS,
     () => api.refreshAllConnections({ async: true })) }, "Check all");
-  const actionProvider = custom ? DEFAULT_PROVIDER : selectedEntry?.id || DEFAULT_PROVIDER;
+  const actionProvider = editProvider || (!custom && selectedEntry?.id) || DEFAULT_PROVIDER;
   main.classList.add("main--split");
   main.append(pageHeader({
     title: "Providers",
@@ -170,35 +181,43 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
     if (failed && split.isConnected && !status.textContent) status.textContent = failed.reason.message;
   }
 
-  const onDeclarationChange = (next) => {
-    declarations = next;
-    draw();
-    catalogNotices.replaceChildren(...declarationCatalogNotices(next));
-  };
-  const declarationOptions = {
-    name: (item) => providerName(declarationId(item), { displayName: item.display_name }).product,
-    showCreate: false, showNotices: false, onChange: onDeclarationChange,
-  };
+  const declarationName = (item) => providerName(declarationId(item), { displayName: item.display_name }).product;
   if (custom) {
-    detail.append(mountDeclarationCatalog(detail, declarations, {
-      create: resource === "new", title: "Custom provider",
-      matches: resource === "new" ? undefined : (item) => item.id === resource,
-      ...declarationOptions,
-    }));
-  } else if (resource === "connection" && connId) {
+    if (create || editRow) {
+      detail.append(...declarationEditor({
+        row: editRow, preview, back, name: declarationName, templates: create ? declarations.bundled : undefined,
+        onSave: (next, id) => {
+          const saved = next.declarations?.find((row) => row.id === id);
+          location.hash = providerHash(declarationId(saved || { id }));
+        },
+      }));
+    } else {
+      detail.append(emptyState(`No declaration named "${resource}".`));
+    }
+  } else if (connectionEditor) {
     editor = openConnectionPane(detail, connections, connId, {
       providerId: selected, config, secrets, setSecretNames, refresh, backHash: back,
     });
   } else if (selectedEntry) {
-    const declarationCard = declarationsByProvider.has(selected)
-      ? mountDeclarationCatalog(detail, declarations, {
-        title: "Offered to children", matches: (item) => declarationId(item) === selected, showEmpty: false,
-        ...declarationOptions,
-      }) : null;
     pane = renderProviderPane(detail, selectedEntry, {
-      declarations: declarationCard, checkProvider, move,
+      checkProvider, move,
       canMove: (id, direction) => !savingOrder && list.neighbour(id, direction) !== undefined,
     });
+    detail.append(...offeredDeclarations(declarations, {
+      matches: (item) => declarationId(item) === selected,
+      name: declarationName,
+      onChange: (next) => {
+        declarations = next;
+        draw();
+        catalogNotices.replaceChildren(...declarationCatalogNotices(next));
+        if (!entries.has(selected)) location.hash = PROVIDERS;
+      },
+      onPreview: (id, document) => {
+        const hash = declarationEditorHash(id);
+        pendingPreview = { hash, document };
+        location.hash = hash;
+      },
+    }));
   } else {
     detail.append(selected ? emptyState(`No provider named "${selected}".`) : emptyState("Select a provider."));
   }

@@ -59,8 +59,9 @@ export function renderProviderPane(pane, entry, ctx) {
     { label: "Move down", disabled: () => !ctx.canMove(id, 1), onSelect: () => ctx.move(id, 1) },
   ]);
   const program = el("p", { class: "hint" });
+  const name = el("h2", { class: "editor-name" }, product);
   const head = editorHeader({
-    name: el("h2", { class: "editor-name" }, product),
+    name,
     badge: vendor && el("span", { class: "provider-vendor" }, vendor),
     description: program,
     actions: [check, menu],
@@ -73,13 +74,13 @@ export function renderProviderPane(pane, entry, ctx) {
       rows,
       el("a", { class: "btn btn-sm provider-add", href: connectionHash(NEW_CONNECTION, id) }, "+ New connection")),
     host);
-  if (ctx.declarations) pane.append(ctx.declarations);
   head.classList.add("provider-pane-header");
 
   let rowSignature;
   let hostSignature;
   return {
     update(next, machineError, checking) {
+      if (name.textContent !== next.product) name.textContent = next.product;
       const newProgram = providerProgram(next) || "";
       if (program.textContent !== newProgram) program.textContent = newProgram;
       check.disabled = Boolean(checking) || !next.connections.length;
