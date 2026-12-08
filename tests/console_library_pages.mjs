@@ -1046,6 +1046,8 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
   // With focus in the folder input, Escape still closes only the popover.
   await browse.fire("click");
   await flush();
+  assert.equal(dialog.hidden, false, "Browse… reopens the popover");
+  folder.focus();
   await folder.fire("keydown", { key: "Escape", bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; } });
   assert.equal(dialog.hidden, true, "Escape on the input closes the popover");
   assert.equal(document.activeElement, browse);

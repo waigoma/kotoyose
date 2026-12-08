@@ -255,7 +255,7 @@ function createPathPicker(input, {
   // panel), so it never reaches the editor or peek around it. Focus returns to Browse….
   if (popover) {
     root.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || panel.hidden) return;
+      if (event.key !== "Escape" || event.isComposing || panel.hidden) return;
       event.preventDefault();
       event.stopPropagation();
       close();
