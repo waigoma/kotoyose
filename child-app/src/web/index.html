@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title data-text="appName"></title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/console.css">
   <link rel="stylesheet" href="/style.css">
   <script type="module" src="/js/main.js"></script>
@@ -12,7 +13,7 @@
   <div class="shell">
     <aside id="sidebar" class="sidebar" data-aria="appName">
       <div class="sidebar-bar">
-        <div class="brand"><span class="brand-ring" aria-hidden="true"></span><span data-text="appName"></span></div>
+        <div class="brand"><svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true" focusable="false"><mask id="brand-mark-cut"><rect width="64" height="64" fill="#fff"/><circle cx="32" cy="32" r="10.5"/></mask><g fill="none" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" mask="url(#brand-mark-cut)"><path class="brand-mark-mirrored" d="M24.5 6V58M24.5 32L4.5 9M24.5 32L4.5 55"/><path class="brand-mark-k" d="M39.5 6V58M39.5 32L59.5 9M39.5 32L59.5 55"/></g><circle class="brand-mark-dot" cx="32" cy="32" r="8"/></svg><span data-text="appName"></span></div>
         <button type="button" class="btn btn-sm nav-toggle" id="menu" aria-expanded="false" aria-controls="child-nav" data-text="menu"></button>
       </div>
       <div class="sidebar-drawer" id="child-nav">

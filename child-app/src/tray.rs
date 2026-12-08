@@ -15,18 +15,19 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 use windows_sys::Win32::{
-    Foundation::{WAIT_FAILED, WAIT_OBJECT_0},
+    Foundation::{ERROR_SUCCESS, WAIT_FAILED, WAIT_OBJECT_0},
     System::{
         Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize},
+        Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
         Threading::{CreateEventW, SetEvent},
     },
     UI::{
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
-            DispatchMessageW, IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK,
-            MB_SETFOREGROUND, MB_YESNO, MSG, MWMO_INPUTAVAILABLE, MessageBoxW,
-            MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SW_SHOWNORMAL,
-            TranslateMessage, WM_QUIT,
+            DispatchMessageW, GetSystemMetrics, IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING,
+            MB_OK, MB_SETFOREGROUND, MB_YESNO, MSG, MWMO_INPUTAVAILABLE, MessageBoxW,
+            MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SM_CXSMICON,
+            SW_SHOWNORMAL, TranslateMessage, WM_QUIT,
         },
     },
 };
@@ -35,7 +36,7 @@ use crate::{
     autostart::wide,
     control::{Connection, Control, Status},
     desktop::{self, Action, Mode, Notice, Request},
-    instance, local_log, state,
+    instance, local_log, mark, state,
 };
 
 const TITLE: &str = "Kotoyose Child";
@@ -107,27 +108,47 @@ fn label(connection: Connection) -> &'static str {
     }
 }
 
+/// トレイのアイコン。Kotoyose のマークを、中央の点を接続状態の色にして描く。
 fn symbol(connection: Connection) -> Result<Icon> {
-    let light = match connection {
+    let dot = match connection {
         Connection::Connected => [77, 217, 163, 255],
         Connection::Trying | Connection::Waiting => [252, 200, 91, 255],
         Connection::Stopped => [250, 120, 120, 255],
         Connection::Unregistered => [176, 195, 209, 255],
     };
-    let mut pixels = Vec::with_capacity(16 * 16 * 4);
-    for y in 0i32..16 {
-        for x in 0i32..16 {
-            let distance = (2 * x - 15).pow(2) + (2 * y - 15).pow(2);
-            pixels.extend(if distance <= 130 {
-                light
-            } else if distance <= 210 {
-                [26, 42, 51, 255]
-            } else {
-                [0, 0, 0, 0]
-            });
-        }
-    }
-    Ok(Icon::from_rgba(pixels, 16, 16)?)
+    // 小さいアイコンの寸法は表示倍率で変わる (100% で 16、200% で 32)。その寸法で描き、縮小のにじみを避ける。
+    let size = u32::try_from(unsafe { GetSystemMetrics(SM_CXSMICON) })
+        .unwrap_or(16)
+        .clamp(16, 64);
+    let palette = if light_taskbar() {
+        mark::ON_LIGHT
+    } else {
+        mark::ON_DARK
+    };
+    Ok(Icon::from_rgba(
+        mark::render(size, palette, dot),
+        size,
+        size,
+    )?)
+}
+
+/// タスクバーが明るい配色か。読めなければ既定の暗い配色とみなす。
+fn light_taskbar() -> bool {
+    const PERSONALIZE: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+    let mut value = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            wide(PERSONALIZE).as_ptr(),
+            wide("SystemUsesLightTheme").as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    status == ERROR_SUCCESS && value != 0
 }
 
 impl Tray {

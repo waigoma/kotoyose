@@ -89,12 +89,10 @@ a:hover { color: #6fd3c3; }
   font-size: 16px;
 }
 
-.brand-ring {
-  width: 10px;
-  height: 10px;
-  border-radius: 5px;
-  border: 2px solid var(--accent);
-}
+.brand-mark { width: 20px; height: 20px; flex: none; }
+.brand-mark-k { stroke: var(--brand-k); }
+.brand-mark-mirrored { stroke: var(--brand-mirrored); }
+.brand-mark-dot { fill: var(--brand-dot); }
 
 .nav-section { display: flex; flex-direction: column; gap: 6px; }
 /* 見出しは上の群から離し、自分の項目に近づける (上 20 > 下 6)。 */

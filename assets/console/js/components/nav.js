@@ -1,6 +1,7 @@
 // Sidebar: the order and grouping are fixed by the owner's design. Counts come from /admin/config where data exists.
 
 import { el } from "../core/dom.js";
+import { brandMark } from "./brand-mark.js";
 
 
 // `count` names a key of the config payload whose length is shown; "attention" is set by the dashboard.
@@ -93,7 +94,7 @@ export function renderSidebar({ current, config, counts, session = null, onSignO
 
   const sidebar = el("aside", { class: "sidebar", "aria-label": "Console" },
     el("div", { class: "sidebar-bar" },
-      el("div", { class: "brand" }, el("span", { class: "brand-ring", "aria-hidden": "true" }), "Kotoyose"),
+      el("div", { class: "brand" }, brandMark(), "Kotoyose"),
       toggleBtn),
     drawer,
   );

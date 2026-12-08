@@ -29,6 +29,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(console::login_page).post(console::login_submit),
         )
         .route("/admin/login/console.css", get(console::login_css))
+        .route("/admin/login/favicon.svg", get(console::login_favicon))
         .route("/admin/logout", post(console::logout))
         .route("/admin/session", get(console::session_info))
         .route("/admin/ui", get(console::admin_ui))
