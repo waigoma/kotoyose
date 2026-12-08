@@ -1100,5 +1100,23 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
   await document.fire("keydown", { key: "Escape", target: main, preventDefault() {}, stopPropagation() { this.stopped = true; } });
   assert.equal(dialog.hidden, true, "Escape after focus left the picker closes the popover");
   assert.equal(document.activeElement, browse);
+
+  // A confirm dialog or the tag editor opened over the editor keeps its own Escape; the popover stays open.
+  await browse.fire("click");
+  await flush();
+  const confirmLayer = document.createElement("div");
+  confirmLayer.setAttribute("role", "alertdialog");
+  const cancel = document.createElement("button");
+  confirmLayer.append(cancel);
+  document.body.append(confirmLayer);
+  await document.fire("keydown", { key: "Escape", target: cancel, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(dialog.hidden, false, "Escape inside a confirm dialog is left to that dialog");
+  const tagLayer = document.createElement("div");
+  tagLayer.classList.add("tag-chips");
+  const draft = document.createElement("input");
+  tagLayer.append(draft);
+  document.body.append(tagLayer);
+  await document.fire("keydown", { key: "Escape", target: draft, preventDefault() {}, stopPropagation() { this.stopped = true; } });
+  assert.equal(dialog.hidden, false, "Escape in the tag editor is left to the tag editor");
 });
 

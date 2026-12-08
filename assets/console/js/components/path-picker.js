@@ -25,6 +25,18 @@ import { el } from "../core/dom.js";
  * @param {(path: string) => string} [options.pathLabel] how the current folder is written above the list (in full by
  *   default; the full path stays in its title)
  */
+// A layer with its own Escape (a confirm dialog or another dialog opened over the editor, or the tag editor's draft)
+// keeps it even while the folder popover is open; the editor or peek that holds the picker does not count.
+function ownedByAnotherLayer(target, root) {
+  if (!target || root.contains(target)) return false;
+  for (let node = target; node && node !== root; node = node.parentElement) {
+    if (node.classList?.contains("tag-chips")) return true;
+    const role = node.getAttribute?.("role");
+    if ((role === "dialog" || role === "alertdialog") && !node.contains(root)) return true;
+  }
+  return false;
+}
+
 export function pathPicker(input, options) {
   return createPathPicker(input, { ...options, mode: "input" });
 }
@@ -93,6 +105,7 @@ function createPathPicker(input, {
       return;
     }
     if (event.key !== "Escape" || event.isComposing || panel.hidden) return;
+    if (ownedByAnotherLayer(event.target, root)) return;
     event.preventDefault();
     event.stopPropagation();
     close();
