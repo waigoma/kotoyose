@@ -2,19 +2,26 @@ import { text } from './text.js';
 import { byId } from './view.js';
 import { closed } from './session.js';
 
-const settingsPages = {
+// Pages rendered in the shared #settings section: the Settings pages plus the two main-nav pages that edit policy.
+const sectionPages = {
   'settings/connection': ['connection', 'connectionLead'],
   'settings/updates': ['updates', 'updatesLead'],
   'settings/startup': ['startup', 'startupLead'],
-  'settings/sandbox': ['sandbox', 'sandboxLead', 'policy'],
-  'settings/folders': ['folders', 'foldersLead', 'policy'],
-  'settings/local-llms': ['localLlms', 'localLlmsLead', 'policy'],
-  'settings/mcp': ['mcpServers', 'mcpLead', 'policy'],
-  'settings/session-history': ['sessionHistory', 'sessionHistoryLead', 'policy'],
+  'settings/sandbox': ['sandbox', 'sandboxLead'],
+  'settings/local-llms': ['localLlms', 'localLlmsLead'],
+  'settings/session-history': ['sessionHistory', 'sessionHistoryLead'],
   'settings/logs': ['logs', 'logsLead'],
+  mcp: ['mcpServers', 'mcpLead'],
+  folders: ['folders', 'foldersLead'],
 };
+const mainPages = new Set(['overview', 'providers', 'mcp', 'folders']);
+// One shared policy document: switching between these pages keeps unsaved edits.
+const policyPages = new Set(['mcp', 'folders', 'settings/sandbox', 'settings/local-llms', 'settings/session-history']);
+// Page keys from before Folders and MCP servers moved to the main navigation.
+const renamedPages = { 'settings/mcp': 'mcp', 'settings/folders': 'folders' };
 
-export const isPolicyPage = (page) => settingsPages[page]?.[2] === 'policy';
+const isSettingsPage = (page) => page.startsWith('settings/');
+export const isPolicyPage = (page) => policyPages.has(page);
 
 export let activePage = 'overview';
 let previousMainPage = activePage;
@@ -43,13 +50,13 @@ function showAccount(open) {
 }
 
 function showSettings(page) {
-  const settings = Object.hasOwn(settingsPages, page);
+  const settings = isSettingsPage(page);
   byId('main-nav').hidden = settings;
   byId('settings-nav').hidden = !settings;
   byId('settings-sidebar-head').hidden = !settings;
   byId('policy-panel').hidden = byId('policy-actions').hidden = !isPolicyPage(page);
-  if (!settings) return;
-  const [title, lead] = settingsPages[page];
+  if (!Object.hasOwn(sectionPages, page)) return;
+  const [title, lead] = sectionPages[page];
   byId('settings-title').textContent = text[title];
   byId('settings-lead').textContent = text[lead];
   document.querySelectorAll('[data-section]').forEach((section) => {
@@ -57,18 +64,18 @@ function showSettings(page) {
   });
 }
 
-export async function selectPage(page) {
-  const settings = Object.hasOwn(settingsPages, page);
-  if (closed || (!settings && page !== 'overview' && page !== 'providers')) return;
+export async function selectPage(requested) {
+  const page = renamedPages[requested] ?? requested;
+  if (closed || !(mainPages.has(page) || Object.hasOwn(sectionPages, page))) return;
   const changed = page !== activePage;
   const pending = changed && beforeLeave(activePage, page);
   if (pending && (!(await pending) || closed)) return;
 
   const previousPage = activePage;
   activePage = page;
-  if (!settings) previousMainPage = page;
+  if (!isSettingsPage(page)) previousMainPage = page;
   document.querySelectorAll('.page').forEach((section) => {
-    section.hidden = section.id !== (settings ? 'settings' : page);
+    section.hidden = section.id !== (Object.hasOwn(sectionPages, page) ? 'settings' : page);
   });
   for (const item of tabs) {
     if (item.dataset.page === page) item.setAttribute('aria-current', 'page');

@@ -21,6 +21,8 @@
           <ul class="nav-list">
             <li><button type="button" class="nav-link" data-page="overview" aria-current="page" data-text="overview"></button></li>
             <li><button type="button" class="nav-link" data-page="providers"><span data-text="providers"></span><span id="provider-attention-count" class="nav-count" hidden></span></button></li>
+            <li><button type="button" class="nav-link" data-page="mcp" data-text="mcpServers"></button></li>
+            <li><button type="button" class="nav-link" data-page="folders" data-text="folders"></button></li>
           </ul>
         </nav>
         <div class="sidebar-bar" id="settings-sidebar-head" hidden>
@@ -40,9 +42,7 @@
             <div class="nav-section-label" data-text="runningTurns"></div>
             <ul class="nav-list is-grouped">
               <li><button type="button" class="nav-link" data-page="settings/sandbox" data-text="sandbox"></button></li>
-              <li><button type="button" class="nav-link" data-page="settings/folders" data-text="folders"></button></li>
               <li><button type="button" class="nav-link" data-page="settings/local-llms" data-text="localLlms"></button></li>
-              <li><button type="button" class="nav-link" data-page="settings/mcp" data-text="mcpServers"></button></li>
               <li><button type="button" class="nav-link" data-page="settings/session-history" data-text="sessionHistory"></button></li>
             </ul>
           </div>
@@ -259,7 +259,7 @@
                   </label>
                 </div>
               </section>
-              <section data-section="settings/folders" class="form" hidden>
+              <section data-section="folders" class="form" hidden>
                 <section class="card" aria-labelledby="roots-title">
                   <div class="card-head"><h2 class="card-title" id="roots-title" data-text="workspaceFolders"></h2></div>
                   <div class="card-body form">
@@ -277,7 +277,7 @@
                   </div>
                 </section>
               </section>
-              <section data-section="settings/mcp" class="form" hidden>
+              <section data-section="mcp" class="form" hidden>
                 <section class="card" aria-labelledby="local-mcp-title">
                   <div class="card-head"><h2 id="local-mcp-title" class="card-title" data-text="localMcp"></h2></div>
                   <div class="card-body form">
@@ -311,7 +311,7 @@
             <p class="hint" data-text="policyHint"></p>
           </div>
           <p id="policy-message" role="status"></p>
-          <div data-section="settings/mcp" hidden>
+          <div data-section="mcp" hidden>
             <section class="card" id="host-mcp-card" aria-labelledby="host-mcp-title" hidden>
               <div class="card-head"><h2 class="card-title" id="host-mcp-title" data-text="hostMcpTitle"></h2></div>
               <div class="card-body form">

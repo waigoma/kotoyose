@@ -164,9 +164,11 @@ async function browser(reply, clipboard = [], { hash = '#open-code', storage = n
     },
   });
 
-  const { declarationCards } = await loadChild();
+  const { declarationCards, selectPage } = await loadChild();
   return {
     elements, intervals, location, requests, timeouts, policyBodies, storage,
+    go: (page) => selectPage(page),
+    current: () => tabs.find((node) => node.getAttribute('aria-current') === 'page')?.dataset.page,
     answerDialog: (accepted) => {
       const dialog = document.body.children.find((node) => node.className === 'confirm-dialog-root');
       assert.ok(dialog, 'confirmation dialog is open');

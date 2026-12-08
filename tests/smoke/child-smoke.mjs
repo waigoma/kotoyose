@@ -73,7 +73,7 @@ try {
     await page.locator("#settings #idle-inputs:enabled").waitFor();
     assert.equal(await page.locator("#idle").inputValue(), "321");
 
-    await navigate("settings/folders");
+    await navigate("folders");
     const folder = page.locator("#roots input");
     await folder.waitFor();
     assert.equal(await folder.inputValue(), "/smoke");

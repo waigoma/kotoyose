@@ -225,8 +225,10 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .child .sidebar-foot { border-top: 1px solid var(--hairline); padding-top: 8px; }
 .child .account-trigger { padding-block: 6px; }
 .child .account-status { display: flex; align-items: center; gap: 6px; }
-.child .account-identity, .child #connection-state { min-width: 0; }
-.child #connection-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.child .sidebar-foot, .child .account-trigger, .child .account-status, .child .account-identity { min-width: 0; }
+.child .account-trigger { max-width: 100%; }
+.child .account-identity { grid-template-columns: minmax(0, 1fr); }
+.child #account-name, .child #connection-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .child .account-status .dot { flex: none; }
 .child .account-popup { box-shadow: 0 12px 32px color-mix(in srgb, var(--sidebar), transparent 45%); }
 .child #settings-sidebar-head { display: grid; gap: 8px; }
@@ -253,7 +255,8 @@ summary.card-head:focus-visible { outline-offset: -3px; }
   .child .settings-head:has(#policy-actions:not([hidden])) { top: 57px; }
 }
 
-#overview { max-width: 880px; gap: 24px; }
+#overview { gap: 24px; }
+.child .page { width: 100%; max-width: 880px; margin-inline: auto; }
 .overview-section { display: grid; gap: 8px; }
 #overview-login-problems:empty { display: none; }
 .overview-heading {
