@@ -9,7 +9,6 @@ import { card } from "../../components/card.js";
 import { field, formSection, selectInput, textInput } from "../../components/form.js";
 import { listRow, pathText } from "../../components/list.js";
 import { closePeek, openPeek } from "../../components/peek.js";
-import { errorLine } from "../../components/states.js";
 import { secretChoices } from "./add-flow-fields.js";
 import { draftCard } from "./detail.js";
 import {
@@ -99,18 +98,12 @@ export function skillInstalledFromSection(view, source = null) {
   );
 }
 
-function stopDirtyPropagation(node) {
-  for (const type of ["input", "change"]) {
-    node.addEventListener(type, (event) => { event.stopPropagation?.(); });
-  }
-}
-
-function declaredOriginSection({ name, view, source, secrets, onSaved }) {
+function declaredOriginSection({ view, source, secrets }) {
   const initialOrigin = source?.origin || view?.origin || null;
   const initial = declaredOriginFields(initialOrigin);
   let hasOrigin = Boolean(source?.kind === "declared" || view?.kind === "declared" || initialOrigin);
-  let sourceId = source?.id || view?.source_id || null;
-  let updateAvailable = view?.update === "available" || source?.check?.state === "available";
+  const sourceId = source?.id || view?.source_id || null;
+  const updateAvailable = view?.update === "available" || source?.check?.state === "available";
 
   const secretNames = normalizeSecretNames(secrets);
   const kindSelect = selectInput(initial.kind, DECLARED_ORIGIN_KINDS, { "aria-label": "Kind" });
@@ -126,119 +119,66 @@ function declaredOriginSection({ name, view, source, secrets, onSaved }) {
     hint: el("span", { class: "hint" }, "Needed for private repositories."),
   });
 
-  const status = errorLine();
-  const done = el("span", { class: "hint", role: "status" });
-  const saveBtn = el("button", { class: "btn btn-sm btn-primary", type: "button" }, "Save");
   const clearBtn = el("button", { class: "btn btn-sm", type: "button" }, "Clear");
-  const sourceLinkSlot = el("span", { class: "source-origin-link-slot" });
-
-  let busy = false;
-
+  const controls = [kindSelect, packageInput, repoInput, versionInput, tokenSelect];
   const syncKind = () => {
     const isGithub = kindSelect.value === "github";
     packageField.hidden = isGithub;
     repoField.hidden = !isGithub;
     tokenField.hidden = !isGithub;
   };
-
+  const read = () => {
+    const kind = kindSelect.value;
+    return kind === "github"
+      ? { kind, repo: repoInput.value, version: versionInput.value, token_secret: tokenSelect.value }
+      : { kind, package: packageInput.value, version: versionInput.value };
+  };
+  let initialFields = JSON.stringify(read());
+  let clearing = false;
+  let saving = false;
   const syncControls = () => {
-    kindSelect.disabled = busy;
-    packageInput.disabled = busy;
-    repoInput.disabled = busy;
-    versionInput.disabled = busy;
-    tokenSelect.disabled = busy;
-    saveBtn.disabled = busy;
     clearBtn.hidden = !hasOrigin;
-    clearBtn.disabled = busy || !hasOrigin;
-    sourceLinkSlot.replaceChildren(
-      ...[
-        hasOrigin && updateAvailable ? statusChip({ tone: "warning", label: "Update available" }) : null,
-        hasOrigin && sourceId ? el("a", { class: "btn btn-sm", href: sourceHref(sourceId) }, "View in Sources") : null,
-      ].filter(Boolean),
-    );
+    clearBtn.textContent = clearing ? "Undo clear" : "Clear";
+    clearBtn.disabled = saving;
+    for (const control of controls) control.disabled = clearing || saving;
   };
-
-  const clearFeedback = () => {
-    status.textContent = "";
-    done.textContent = "";
-  };
-
-  kindSelect.addEventListener("change", () => {
-    clearFeedback();
-    syncKind();
-  });
-  for (const control of [packageInput, repoInput, versionInput]) {
-    control.addEventListener("input", clearFeedback);
-    control.addEventListener("keydown", (event) => {
-      // 外側の MCP 編集フォームが送信されるのを防ぎ、Installed from の保存だけを実行する。
-      if (event.key !== "Enter") return;
-      event.preventDefault();
-      saveOrigin();
-    });
-  }
-  tokenSelect.addEventListener("change", clearFeedback);
-
-  const saveOrigin = async () => {
-    if (busy) return;
-    clearFeedback();
-    const origin = buildDeclaredOrigin(kindSelect.value, {
-      package: packageInput.value,
-      repo: repoInput.value,
-      version: versionInput.value,
-      token_secret: tokenSelect.value,
-    });
-    if (origin.error) {
-      status.textContent = origin.error;
-      return;
-    }
-    busy = true;
+  clearBtn.addEventListener("click", () => {
+    clearing = !clearing;
     syncControls();
-    try {
-      const result = await api.putMcpOrigin(name, origin);
-      hasOrigin = true;
-      sourceId = result?.source?.id || sourceId;
-      updateAvailable = result?.source?.check?.state === "available";
-      done.textContent = "Saved.";
-      busy = false;
-      syncControls();
-      await onSaved?.(result?.source || null);
-    } catch (error) {
-      status.textContent = error.message;
-      busy = false;
-      syncControls();
-    }
-  };
-
-  saveBtn.addEventListener("click", saveOrigin);
-  clearBtn.addEventListener("click", async () => {
-    if (busy || !hasOrigin) return;
-    clearFeedback();
-    busy = true;
-    syncControls();
-    try {
-      await api.deleteMcpOrigin(name);
-      hasOrigin = false;
-      sourceId = null;
-      updateAvailable = false;
-      kindSelect.value = "npm";
-      packageInput.value = "";
-      repoInput.value = "";
-      versionInput.value = "";
-      tokenSelect.value = "";
-      syncKind();
-      done.textContent = "Cleared.";
-      busy = false;
-      syncControls();
-      await onSaved?.(null);
-    } catch (error) {
-      status.textContent = error.message;
-      busy = false;
-      syncControls();
-    }
+    clearBtn.dispatchEvent(new Event("change", { bubbles: true }));
   });
-
+  kindSelect.addEventListener("change", syncKind);
   syncKind();
   syncControls();
+
+  const isChanged = () => clearing || JSON.stringify(read()) !== initialFields;
+  const save = async (name) => {
+    if (saving || !isChanged()) return;
+    const fields = read();
+    const origin = clearing ? null : buildDeclaredOrigin(fields.kind, fields);
+    if (origin?.error) throw new Error(origin.error);
+    saving = true;
+    syncControls();
+    try {
+      if (clearing) {
+        await api.deleteMcpOrigin(name);
+        kindSelect.value = "npm";
+        packageInput.value = "";
+        repoInput.value = "";
+        versionInput.value = "";
+        tokenSelect.value = "";
+        syncKind();
+      } else {
+        await api.putMcpOrigin(name, origin);
+      }
+      initialFields = JSON.stringify(read());
+      hasOrigin = !clearing;
+      clearing = false;
+    } finally {
+      saving = false;
+      syncControls();
+    }
+  };
 
   const body = el("div", { class: "source-origin-form" },
     el("p", { class: "hint" }, "Record the npm package or GitHub repository this server came from so Sources can check for updates."),
@@ -248,33 +188,28 @@ function declaredOriginSection({ name, view, source, secrets, onSaved }) {
       repoField,
       versionField,
       tokenField),
-    el("div", { class: "inline-actions" }, saveBtn, clearBtn, done),
-    status);
-  // Installed from の編集は MCP 定義自体の未保存状態 (entityForm) を汚さない。
-  stopDirtyPropagation(body);
-
-  return formSection({
+    el("div", { class: "inline-actions" }, clearBtn));
+  const node = formSection({
     title: "Installed from",
-    actions: sourceLinkSlot,
+    actions: sourceId || updateAvailable ? el("span", { class: "source-origin-link-slot" },
+      updateAvailable ? statusChip({ tone: "warning", label: "Update available" }) : null,
+      sourceId ? el("a", { class: "btn btn-sm", href: sourceHref(sourceId) }, "View in Sources") : null) : null,
     fields: body,
   });
+  return { node, isChanged, save };
 }
 
-/**
- * MCP 詳細向けの "Installed from" セクション。
- * 取り込み済みなら読み取り専用＋Sources へのリンク、それ以外は npm / GitHub の宣言フォームを返す。
- * `source` は呼び出し側が明示的に渡す (`sourcesData.sourceFor(view)` 等)。
- */
-export function installedFromSection({ name, view = null, source = null, secrets = null, onSaved = null }) {
+/** Build the MCP origin section; declared sources expose their draft for the MCP editor to save. */
+export function installedFromSection({ view = null, source = null, secrets = null }) {
   const isImported = source?.kind === "imported" || (!source && Boolean(view) && view.kind !== "declared");
   if (isImported) {
-    return readOnlyInstalledFrom(
+    return { node: readOnlyInstalledFrom(
       view,
       source,
       "Imported from a source. Check for updates or forget it on the Sources page.",
-    );
+    ) };
   }
-  return declaredOriginSection({ name, view, source, secrets, onSaved });
+  return declaredOriginSection({ view, source, secrets });
 }
 
 /**

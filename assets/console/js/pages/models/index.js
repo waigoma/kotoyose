@@ -3,6 +3,7 @@
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
+import { descriptionField } from "../../components/settings-parts.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
 import { checkGroup, field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
 import { providerLabel } from "../../components/model-label.js";
@@ -111,20 +112,21 @@ export async function renderModels(main, context) {
       });
       const inputPrice = priceInput("input", "Input price");
       const outputPrice = priceInput("output", "Output price");
-      const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
+      const description = descriptionField(value.description);
       const effort = selectInput(value.effort ?? "", [{ value: "", label: "Default (provider decides)" }, ...steps],
         { "aria-label": "Default effort" });
       const efforts = checkGroup({ options: steps, value: value.efforts?.length ? value.efforts : steps });
       const contextWindow = textInput(value.context_window ?? "", { "aria-label": "Context window", type: "number", min: 0 });
       const connections = orderedCheckGroup({ options: connectionNames, value: value.connections || [], names: true });
-      const { form, isDirty } = entityForm({
+      const { form, isDirty, hideHead } = entityForm({
         name: isNew ? null : name,
         nameLabel: isNew ? "Model ID" : "Model reference",
         validate: (raw) => raw.trim() ? { name: raw.trim() } : { error: "Model ID is required." },
-        beside: isNew ? [field("Provider", provider)] : [],
+        header: { description },
+        requireChanges: false,
         sections: [
+          isNew ? field("Provider", provider) : null,
           field("Label", label),
-          field("Description", description),
           field("Default effort", effort, { hint: hint("Used when an alias or turn does not choose an effort.") }),
           fieldGroup("Allowed efforts", efforts.node, {
             hint: hint(steps.length ? "Untick any effort to restrict the choices. An empty list uses the defaults." : "Choose the effort steps after the model is saved."),
@@ -162,7 +164,7 @@ export async function renderModels(main, context) {
           return isNew ? { hash: modelHash(ref) } : { refresh: SAVED };
         },
       });
-      return { body: form, isDirty };
+      return { body: form, isDirty, hideHead };
     },
   });
 }

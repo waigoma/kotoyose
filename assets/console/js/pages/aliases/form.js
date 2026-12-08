@@ -3,7 +3,7 @@
 import { el } from "../../core/dom.js";
 import { tagColor } from "../../core/tag-view.js";
 import { checkbox, segmentedControl, selectInput, textInput } from "../../components/form.js";
-import { itemList, pickerButton, propertyRows } from "../../components/settings-parts.js";
+import { descriptionField, itemList, pickerButton, propertyRows } from "../../components/settings-parts.js";
 import { pathPicker } from "../../components/path-picker.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
 import { SKILLS_MODES, SKILLS_MODE_SHORT_LABELS } from "../../core/skills-modes.js";
@@ -23,7 +23,7 @@ function inputControl(label, value, { number = false, required = false, nullable
   const input = textInput(value ?? "", {
     "aria-label": label,
     type: number ? "number" : "text", min: number ? 0 : null,
-  }, { mono: label !== "Description" && !number });
+  }, { mono: !number });
   return { node: input, input, required, read: () => {
     const raw = input.value.trim();
     return !raw && nullable ? null : number ? Number(raw) : raw;
@@ -79,7 +79,8 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
     const node = pickerButton({ label, value: initial, options, onChange, render });
     return register(modes, key, { node, read: () => node.value });
   };
-  const description = text(BOTH, "description", "Description", value.description);
+  const description = descriptionField(value.description);
+  register(BOTH, "description", { node: description, read: () => description.value.trim() || null });
   const connections = Object.keys(config.connections || {});
   const toolsets = [...new Set([...(catalog?.toolsets || []).map(({ name }) => name), ...Object.keys(config.toolsets || {})])];
   const selectedToolset = () => {
@@ -204,5 +205,5 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
     if (preserveNullApproval) result.compose.approval = null;
     return result;
   };
-  return { sections, body, description: description.node };
+  return { sections, body, description };
 }

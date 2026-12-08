@@ -7,6 +7,7 @@ import { card } from "../../components/card.js";
 import { SAVED, entityForm, entityHash, entityPage } from "../../components/entity-page.js";
 import { field, fieldGroup, selectInput, textInput } from "../../components/form.js";
 import { listRow } from "../../components/list.js";
+import { descriptionField } from "../../components/settings-parts.js";
 import { errorState } from "../../components/states.js";
 import { effortLabel, findModel, modelLabel, modelEffortInput, splitCooldownKey } from "../../components/model-label.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
@@ -129,10 +130,12 @@ export async function renderCombos(main, context) {
       const cooldown = textInput(value.cooldown_seconds ?? "", {
         type: "number", min: 0, "aria-label": "Cooldown seconds",
       });
-      const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
-      const { form, isDirty } = entityForm({
+      const description = descriptionField(value.description);
+      const { form, isDirty, hideHead } = entityForm({
         name: isNew ? null : name,
-        sections: [candidates.node, field("Cooldown seconds", cooldown), field("Description", description)],
+        header: { description },
+        requireChanges: false,
+        sections: [candidates.node, field("Cooldown seconds", cooldown)],
         notice: context.notice,
         back: "#/combos",
         refresh,
@@ -146,7 +149,7 @@ export async function renderCombos(main, context) {
           return isNew ? { hash: entityHash("combos", target) } : { refresh: SAVED };
         },
       });
-      return { body: form, isDirty };
+      return { body: form, isDirty, hideHead };
     },
   });
 }

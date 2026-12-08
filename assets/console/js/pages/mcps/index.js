@@ -265,10 +265,14 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
   const controls = mcpFields(server, secrets.names);
   const readBody = () => { try { return JSON.stringify(controls.read()); } catch { return null; } };
   let savedBody = isNew ? null : readBody();
+  let installedFrom;
+  // A retry can finish saving the source without writing an already-saved definition again.
+  let bodySavedForSource = false;
   let isDirty = () => false;
   const save = async (target) => {
     controls.clearValueAlert();
     const body = controls.read();
+    const serialized = JSON.stringify(body);
     try {
       if (isNew) {
         await api.putMcp(target, body);
@@ -283,9 +287,11 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
           renamed = await api.renameMcp(current, target);
           current = renamed?.name || target;
         }
-        if (JSON.stringify(body) !== savedBody) {
+        const sourceChanged = installedFrom?.isChanged?.();
+        if (serialized !== savedBody || (sourceChanged && !bodySavedForSource)) {
           await api.putMcp(current, body);
-          savedBody = JSON.stringify(body);
+          savedBody = serialized;
+          bodySavedForSource = sourceChanged;
         }
       } catch (error) {
         if (!renamed) throw error;
@@ -294,8 +300,10 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
         failure.cause = error;
         throw failure;
       }
-      // After a rename the tags follow the new name; a failed tag save keeps the server, and this panel, on `current`.
+      // Metadata follows the saved name, including on a retry after a rename.
       try {
+        await installedFrom?.save?.(current);
+        bodySavedForSource = false;
         await tagList.save(current);
       } catch (error) {
         if (renamed) throw new Error(`${renameMessage(renamed, current)} ${error.message}`);
@@ -303,7 +311,7 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
       }
       refreshStatus([current]);
       if (renamed) flashes.set(current, renameMessage(renamed, current));
-      // The server was renamed now or by an earlier save whose tag save failed: the panel moves to the new name.
+      // Navigate after finishing a rename, even if metadata needed a retry.
       if (current !== name) return { hash: mcpHash(current) };
       return { refresh: SAVED };
     } catch (error) {
@@ -323,13 +331,8 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
       "Installed from source ",
       sourceId ? el("a", { href: `#/sources/${encodeSegment(sourceId)}` }, label) : label,
     ] : []));
-    installedFromSlot.replaceChildren(installedFromSection({
-      name,
-      view: sourceView,
-      source,
-      secrets,
-      onSaved: () => refresh(),
-    }));
+    installedFrom = installedFromSection({ view: sourceView, source, secrets });
+    installedFromSlot.replaceChildren(installedFrom.node);
   };
   if (installedFromSlot) {
     const initial = getSourcesData();
@@ -399,7 +402,7 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
     name: isNew ? null : name,
     renamable: true,
     namePlaceholder: "e.g. github",
-    layout: "header",
+    isChanged: () => readBody() !== savedBody || tagList.isChanged() || installedFrom?.isChanged?.() || (!isNew && current !== name),
     header: { badge: headerStatus.node, tags: tagList.node, status: sourceLine },
     menuItems: isNew ? [] : [{
       label: "Move values to Secrets…",
@@ -424,7 +427,7 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
     save,
   });
   isDirty = editorForm.isDirty;
-  return { body: editorForm.form, isDirty: editorForm.isDirty, hideHead: true };
+  return { body: editorForm.form, isDirty: editorForm.isDirty, hideHead: editorForm.hideHead };
 }
 
 /** Render the MCP collection and selected editor. */

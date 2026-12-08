@@ -165,7 +165,11 @@ test("managed prompt: memory warning, content save with dirty tracking, used-by 
   const view = panel();
   assert.match(view.textContent, /Content is kept in memory only — configure PostgreSQL to persist it\./);
   assert.deepEqual(view.all("a").map((link) => link.attributes.href), ["#/aliases/reviewer", "#/aliases/writer"]);
-  const save = button("Save changes");
+  const header = view.all("form")[0].children[0];
+  assert.equal(header.className, "editor-header");
+  assert.match(header.textContent, /notesManaged/);
+  const save = button("Save", header);
+  assert.ok(!view.all("div").some((node) => node.className === "form-actions"));
   assert.equal(save.disabled, true, "nothing to save yet");
   const content = input("Content");
   assert.equal(content.value, "Be brief.");
@@ -196,6 +200,8 @@ test("prompt description and rename go through the CRUD and rename APIs", async 
   assert.deepEqual(refreshes, [{ notice: "Saved." }]);
 
   await mount(renderPrompts, promptConfig, ["notes"]);
+  await button("⋯").click();
+  await button("Rename", document.body).click();
   await type(input("Name"), "house-notes");
   await type(input("Description"), "");
   await submit();
@@ -254,7 +260,7 @@ test("an unreadable skill file is read-only on its own; the other files stay edi
   await rows.find((row) => row.textContent.startsWith("bin/blob.dat")).fire("click");
   assert.equal(input("Content").hidden, true);
   assert.match(view.textContent, /Cannot edit bin\/blob\.dat here: file is not UTF-8 text/);
-  assert.equal(button("Save changes").disabled, true, "an unreadable file is never dirty");
+  assert.equal(button("Save").disabled, true, "an unreadable file is never dirty");
 });
 
 test("a binary skill file is listed as binary, shown as information, not editable, but deletable", async () => {
@@ -275,7 +281,7 @@ test("a binary skill file is listed as binary, shown as information, not editabl
   assert.equal(input("Content").hidden, true, "a binary file has no editor");
   assert.match(view.textContent, /Binary file · 28 KiB/);
   assert.doesNotMatch(view.textContent, /Cannot edit/, "binary is information, not an error");
-  assert.equal(button("Save changes").disabled, true, "a binary file is never dirty");
+  assert.equal(button("Save").disabled, true, "a binary file is never dirty");
   const remove = button("Delete file");
   assert.equal(remove.disabled, false, "a binary file can be deleted");
   await remove.fire("click");
@@ -325,6 +331,32 @@ test("new prompt is managed by default, or linked when a path is given", async (
   await type(input("Name"), "new");
   await submit();
   assert.equal(puts.length, 2, "the reserved name is rejected");
+});
+
+test("new Skills and Prompts save header tags after the entity", async () => {
+  reset();
+  const writes = [];
+  api.putSkill = async (...args) => writes.push(["skill", ...args]);
+  api.putPrompt = async (...args) => writes.push(["prompt", ...args]);
+  api.tags = async () => ({ tags: {} });
+  api.putTags = async (...args) => { writes.push(["tags", ...args]); return { tags: args[2] }; };
+  for (const [kind, render] of [["skill", renderSkills], ["prompt", renderPrompts]]) {
+    await mount(render, {}, ["new"]);
+    const header = panel().all("form")[0].children[0];
+    button("Create", header);
+    await type(input("Name", header), "fresh");
+    await type(input("Content"), "# Fresh");
+    const add = button("+ Tags", header);
+    assert.match(add.className, /tag-add--empty/);
+    await add.click();
+    await type(input("New tag", header), "docs");
+    await input("New tag", header).fire("keydown", { key: "Enter", preventDefault() {}, stopPropagation() {} });
+    await submit();
+    assert.deepEqual(writes.splice(0), [
+      [kind, "fresh", { description: null, content: "# Fresh" }],
+      ["tags", kind, "fresh", ["docs"]],
+    ]);
+  }
 });
 
 test("skill paths are checked like the server does", () => {

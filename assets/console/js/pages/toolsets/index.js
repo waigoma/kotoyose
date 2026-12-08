@@ -6,7 +6,7 @@ import { SKILLS_MODES, SKILLS_MODE_SHORT_LABELS } from "../../core/skills-modes.
 import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
 import { segmentedControl, textInput } from "../../components/form.js";
-import { itemList, propertyRows } from "../../components/settings-parts.js";
+import { descriptionField, itemList, propertyRows } from "../../components/settings-parts.js";
 import { loadTags, tagChips } from "../../components/tags-field.js";
 import { APPROVAL_NAMES } from "../chat/selection/selection-model.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
@@ -143,7 +143,7 @@ export async function renderToolsets(main, context) {
       };
     },
     editor: ({ name, isNew, value }) => {
-      const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
+      const description = descriptionField(value.description);
       const references = REFERENCES.map(({ key, kind, ...list }) => {
         const entries = key === "delegates" ? { ...config.pools, ...config.aliases } : config[key];
         const options = Object.entries(entries || {}).map(([value, entry]) => ({
@@ -160,7 +160,6 @@ export async function renderToolsets(main, context) {
       });
       const { form, isDirty, hideHead } = entityForm({
         name: isNew ? null : name,
-        layout: "header",
         header: { description, tags: tagList.node, status: isNew ? null : usedBy(composeUsers(catalog, "toolset", name)) },
         sections: [
           propertyRows([{ label: "Default approval", control: approval.node }]),

@@ -141,6 +141,11 @@ test("models_page_lists_and_saves: the list shows each model and the PUT body is
   assert.equal(row.all("span").find((node) => node.className === "mono model-id").textContent, "openai/gpt-x");
 
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { refresh: async (options) => refreshes.push(options) });
+  const header = panel().all("form")[0].children[0];
+  assert.equal(header.className, "editor-header");
+  button("Save", header);
+  assert.equal(control("Description", header).tag, "textarea");
+  assert.equal(withClass(panel(), "form-actions").length, 0);
   await type(control("Label"), "Sol");
   await type(control("Context window"), "300000");
   control("Default effort").value = "high";
@@ -253,6 +258,11 @@ test("place_form_child_hides_isolation: isolation is offered for the host only",
   const children = [{ name: "win" }];
 
   await mount(renderPlaces, config, ["win-work"], { children });
+  const header = panel().all("form")[0].children[0];
+  assert.equal(header.className, "editor-header");
+  button("Save", header);
+  assert.equal(control("Description", header).tag, "textarea");
+  assert.equal(withClass(panel(), "form-actions").length, 0);
   const machine = control("Machine");
   assert.equal(machine.value, "child:win");
   const isolation = control("Isolation");
@@ -832,9 +842,12 @@ test("tags follow a library rename: the entry is renamed first, then its tags ar
   api.putTags = async (kind, name, tags) => { calls.push(["tags", kind, name, tags]); return { tags }; };
   api.tags = tagsAnswer({ prompt: { notes: ["house"] } });
   await mount(renderPrompts, { prompts: { notes: { description: "Notes" } }, skills: {}, aliases: {} }, ["notes"]);
+  await button("⋯").click();
+  await button("Rename", document.body).click();
   await type(control("Name"), "house-notes");
-  button("+ add tag").click();
-  await type(control("Tag 2"), "review");
+  await button("Add tag").click();
+  await type(control("New tag"), "review");
+  await control("New tag").fire("keydown", keydown("Enter"));
   await submit();
   assert.deepEqual(calls, [
     ["rename", "prompts", "notes", "house-notes"],
@@ -858,9 +871,12 @@ test("a failed tag save after a rename keeps the new name: the retry does not re
   api.tags = tagsAnswer({ prompt: { notes: [] } });
   await mount(renderPrompts, { prompts: { notes: { description: "Notes" } }, skills: {}, aliases: {} }, ["notes"]);
   location.hash = "";
+  await button("⋯").click();
+  await button("Rename", document.body).click();
   await type(control("Name"), "house-notes");
-  button("+ add tag").click();
-  await type(control("Tag 1"), "x");
+  await button("+ Tags").click();
+  await type(control("New tag"), "x");
+  await control("New tag").fire("keydown", keydown("Enter"));
   await submit();
   assert.match(panel().textContent, /tag 'x' is not allowed/);
   failTags = false;
@@ -921,7 +937,7 @@ test("alias tags are in the header and save after the alias", async () => {
   };
   await mountAlias(aliasConfig, ["new"]);
   const tagGroup = () => panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags");
-  assert.equal(tagGroup().textContent, "+");
+  assert.equal(tagGroup().textContent, "+ Tags");
   await type(control("Name"), "fresh");
   control("Model").value = "m";
   await add("new");
@@ -1097,12 +1113,14 @@ test("refresh reports counts and per-connection errors after redrawing Models", 
 test("model editor offers reset for catalog models and delete for config-only models", async () => {
   const ref = "openrouter/openai/gpt-x";
   await mount(renderModels, modelConfig, [ref]);
-  const reset = button("Reset overrides");
+  await button("⋯").click();
+  const reset = button("Reset overrides", document.body);
   await reset.fire("click");
   assert.equal(reset.textContent, "Confirm reset overrides");
   const catalog = { ...componentCatalog, models: [{ ...componentCatalog.models[0], sources: ["config"] }] };
   await mount(renderModels, modelConfig, [ref], { catalog });
-  assert.ok(button("Delete"));
+  await button("⋯").click();
+  assert.ok(button("Delete", document.body));
 });
 
 test("alias summary includes its compose effort", async () => {
@@ -1232,7 +1250,7 @@ test("toolset team without max_approval round-trips", async () => {
 test("new toolset ignores tags under the reserved route name", async () => {
   api.tags = tagsAnswer({ toolset: { new: ["legacy"] } });
   await mount(renderToolsets, { toolsets: {} }, ["new"]);
-  assert.equal(panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags").textContent, "+");
+  assert.equal(panel().all("div").find((node) => node.getAttribute("aria-label") === "Tags").textContent, "+ Tags");
 });
 
 test("alias editor shows the saved notice and the description placeholder", async () => {

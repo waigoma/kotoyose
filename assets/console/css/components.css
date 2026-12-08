@@ -1368,39 +1368,37 @@ p.card-body.muted {
   .prop-label { min-height: 0; padding-top: 6px; }
 }
 .editor-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-.editor-identity {
-  flex: 1 1 240px;
-  min-width: 0;
   display: grid;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px 12px;
 }
-/* Empty slots (no source line, no error yet) take no gap. */
-.editor-identity > div:empty { display: none; }
-/* An empty error line stays in the accessibility tree (it is a live region) but takes no room. */
+.editor-header > :nth-child(n + 3) { grid-column: 1 / -1; }
+.editor-header > div:empty { display: none; }
+/* Keep empty error lines available to assistive technology without taking up space. */
 .form > .error:empty { margin-block: 0 -16px; min-height: 0; }
+.editor-header > .error:empty { position: absolute; }
 .editor-name-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 12px;
-  min-width: 0;
 }
-.editor-name-row > :first-child { min-width: 0; }
-/* A name field (new entry, rename) fills the row; a plain name keeps the badge right after it. */
-.editor-name-row > :first-child:has(> input) { flex: 1 1 240px; }
-.editor-name-row > :not(:first-child) { flex: none; }
-.editor-identity > .input {
+.editor-name-row > * { min-width: 0; max-width: 100%; }
+.editor-name-row > :first-child:has(> input) { flex: 1 1 12ch; }
+.editor-actions { justify-content: flex-end; }
+.editor-header > .editor-description {
+  field-sizing: content;
+  min-height: 32px;
+  max-height: calc(8lh + 12px);
+  padding: 5px 10px;
+  resize: none;
+  overflow-y: auto;
   background: transparent;
   border-color: transparent;
 }
-.editor-identity > .input:hover,
-.editor-identity > .input:focus {
+.editor-header > .editor-description:hover,
+.editor-header > .editor-description:focus {
   border-color: var(--hairline);
 }
 .editor-name {
@@ -1610,6 +1608,7 @@ p.card-body.muted {
 .settings-item-actions .btn:disabled,
 .btn-icon:disabled { opacity: 0.35; }
 .btn-icon.tag-add { width: 24px; height: 24px; font-size: 15px; line-height: 1; }
+.tag-add--empty { border: 1px dashed var(--hairline); }
 
 /* Host account disclosure */
 .account-menu { position: relative; }

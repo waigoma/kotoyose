@@ -29,7 +29,7 @@ const button = (label, root = main) => {
 };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const editDescription = async (form, value) => {
-  const input = form.all("input").find((node) => node.getAttribute("aria-label") === "Description");
+  const input = form.all("textarea").find((node) => node.getAttribute("aria-label") === "Description");
   input.value = value;
   await input.fire("input", new Event("input", { bubbles: true }));
 };
@@ -62,6 +62,10 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
   await render(main, context);
   const panel = document.body.all("aside")[0];
   const form = panel.all("form")[0];
+  const header = form.children[0];
+  assert.equal(header.className, "editor-header");
+  button("Save", header);
+  assert.ok(!form.all("div").some((node) => node.className === "form-actions"));
   if (page === "aliases") {
     await editDescription(form, "Updated");
     await editDescription(form, config.aliases.sample.description);
@@ -79,8 +83,8 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
       ...config.pools.sample, candidates: [...config.pools.sample.candidates].reverse(),
     }]);
   }
-  if (page === "aliases") await panel.all("button").find((node) => node.getAttribute("aria-label") === "More actions").fire("click");
-  const deletion = button("Delete", page === "aliases" ? document.body : panel);
+  await button("⋯", header).fire("click");
+  const deletion = button("Delete", document.body);
   await deletion.fire("click");
   assert.deepEqual(deletes, []);
   await deletion.fire("click");
@@ -89,8 +93,9 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
   main.replaceChildren();
   await render(main, { ...context, rest: ["new"] });
   const newPanel = document.body.all("aside")[0];
-  const inputs = newPanel.all("input");
-  inputs[0].value = "created";
+  const newHeader = newPanel.all("form")[0].children[0];
+  button("Create", newHeader);
+  newHeader.all("input").find((node) => node.getAttribute("aria-label") === "Name").value = "created";
   await newPanel.all("form")[0].fire("submit", { preventDefault() {} });
   assert.equal(writes.at(-1)[0], "created");
 }

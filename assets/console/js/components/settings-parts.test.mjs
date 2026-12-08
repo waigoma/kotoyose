@@ -129,6 +129,7 @@ test("tagChips adds a tag with Enter and removes with ✕", async (t) => {
   input.value = "coding";
   await input.fire("keydown", key("Enter"));
   assert.deepEqual(chips.read(), ["old", "coding"]);
+  assert.equal(button(chips.node, "Add tag").textContent, "+");
   await button(chips.node, "✕").click();
   assert.deepEqual(chips.read(), ["coding"]);
   assert.equal(chips.isChanged(), true);
@@ -140,7 +141,7 @@ test("tagChips adds a tag with Enter and removes with ✕", async (t) => {
 test("typing and canceling a tag keeps the form clean", async () => {
   const { body } = installFakeDom();
   const chips = tags.tagChips("alias", "n", ["old"]);
-  const panel = entityForm({ name: "n", layout: "header", header: { tags: chips.node }, sections: [], save() {} });
+  const panel = entityForm({ name: "n", header: { tags: chips.node }, sections: [], save() {} });
   body.append(panel.form);
   await button(chips.node, "Add tag").click();
   const input = chips.node.querySelector("input");
@@ -223,9 +224,10 @@ test("pickerButton preserves null and bubbles change after a pick", async () => 
 
 test("entityForm header layout shows Unsaved while dirty and saves from the header", async () => {
   const { body } = installFakeDom();
-  const description = el("input");
+  const { descriptionField } = await parts();
+  const description = descriptionField("");
   const saved = [];
-  const panel = entityForm({ name: "n", layout: "header", header: { description }, sections: [el("section")],
+  const panel = entityForm({ name: "n", header: { description }, sections: [el("section")],
     save: async (name) => { saved.push(name); } });
   body.append(panel.form);
   const header = panel.form.children[0];
@@ -236,31 +238,68 @@ test("entityForm header layout shows Unsaved while dirty and saves from the head
   await panel.form.fire("submit", { preventDefault() {} });
   assert.deepEqual(saved, []);
   const unsaved = byClass(header, "span", "unsaved");
-  assert.equal(unsaved.getAttribute("hidden"), "");
+  assert.equal(unsaved.hidden, true);
   await description.fire("input", { bubbles: true });
-  assert.equal(unsaved.getAttribute("hidden"), null);
+  assert.equal(unsaved.hidden, false);
   assert.equal(save.getAttribute("type"), "submit");
   assert.equal(save.disabled, false);
   await panel.form.fire("submit", { preventDefault() {} });
   assert.deepEqual(saved, ["n"]);
   assert.equal(save.disabled, true);
-  assert.equal(unsaved.getAttribute("hidden"), "");
+  assert.equal(unsaved.hidden, true);
 });
 
-test("entityForm defaults to enabled for classic Save and header Create", () => {
+test("entityForm keeps Save in the header when clean saves are enabled and shows Create for new entries", () => {
   installFakeDom();
-  const classic = entityForm({ name: "n", sections: [], save() {} });
-  const fresh = entityForm({ name: null, layout: "header", sections: [], save() {} });
-  assert.equal(button(classic.form, "Save changes").disabled, false);
-  assert.equal(button(fresh.form, "Create").disabled, false);
+  const existing = entityForm({ name: "n", sections: [], requireChanges: false, save() {} });
+  const fresh = entityForm({ name: null, sections: [], save() {} });
+  assert.equal(button(existing.form.children[0], "Save").disabled, false);
+  assert.equal(byClass(existing.form, "div", "form-actions"), undefined);
+  assert.equal(button(fresh.form.children[0], "Create").disabled, false);
+  assert.equal(fresh.form.children[0].querySelector("input"), fresh.nameInput);
 });
 
-test("entityForm shows validation status immediately after the header", async () => {
+test("entityForm shows validation status inside the header", async () => {
   installFakeDom();
-  const panel = entityForm({ name: null, layout: "header", sections: [el("section")], save() {} });
+  const panel = entityForm({ name: null, sections: [el("section")], save() {} });
   await panel.form.fire("submit", { preventDefault() {} });
-  assert.equal(panel.form.children[1], panel.status);
+  assert.equal(panel.status.parentNode, panel.form.children[0]);
   assert.equal(panel.status.textContent, "Name is required.");
+});
+
+test("description wraps below the name, badge and tags and saves pasted text on one line", async () => {
+  installFakeDom();
+  const { descriptionField } = await parts();
+  const description = descriptionField("old");
+  const badge = el("span", {}, "Linked");
+  const chips = tags.tagChips("prompt", "n");
+  const saved = [];
+  const panel = entityForm({ name: "n", header: { badge, description, tags: chips.node }, sections: [],
+    save: async () => { saved.push(description.value); } });
+  const header = panel.form.children[0];
+  const title = byClass(header, "div", "editor-name-row");
+  assert.deepEqual(title.children, [title.children[0], badge, chips.node]);
+  assert.equal(title.children[0].textContent, "n");
+  assert.equal(description.parentNode, header);
+  assert.equal(description.tag, "textarea");
+  assert.equal(description.getAttribute("rows"), "1");
+  assert.equal(button(chips.node, "+ Tags").className.includes("tag-add--empty"), true);
+
+  let prevented = false;
+  const preventDefault = () => { prevented = true; };
+  await description.fire("keydown", { key: "Enter", preventDefault });
+  assert.equal(prevented, true);
+  assert.equal(description.value, "old");
+  assert.deepEqual(saved, []);
+
+  prevented = false;
+  description.selectionEnd = 3;
+  await description.fire("paste", { clipboardData: { getData: () => "a\nb" }, preventDefault });
+  assert.equal(prevented, true);
+  await flush();
+  assert.equal(button(header, "Save").disabled, false);
+  await panel.form.fire("submit", { preventDefault() {} });
+  assert.deepEqual(saved, ["a b"]);
 });
 
 test("moreMenu delete needs two clicks", async () => {

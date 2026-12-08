@@ -4,8 +4,7 @@
 import { api } from "../core/api.js";
 import { el } from "../core/dom.js";
 import { tagColor } from "../core/tag-view.js";
-import { fieldGroup, textInput } from "./form.js";
-import { listEditor } from "./list-editor.js";
+import { textInput } from "./form.js";
 
 /** Load the tag index for editors that use multiple resource kinds. */
 export async function loadTags() {
@@ -28,42 +27,6 @@ export async function loadTagsByName(kind) {
   return { byName: error ? null : byName && typeof byName === "object" ? byName : {}, error };
 }
 
-/**
- * The tags field of one entity.
- * @param {string} kind the tag kind: mcp, prompt, skill, toolset or alias
- * @param {string|null} name the saved name; null for a new entity
- * @param {string[]} tags the tags the server holds for it
- * @param {object} [options]
- * @param {string|null} [options.error] why the tag list failed to load; the field is then read-only and never saves
- * @returns {{ node: HTMLElement, read: () => string[], isChanged: () => boolean, save: (target?: string) => Promise<void> }}
- *   `save(target)` runs after the entity was saved under `target`; a rejected save carries the server's text
- */
-export function tagsField(kind, name, tags = [], { error = null } = {}) {
-  let saved = [...tags];
-  let editor = null;
-  const holder = el("div", { class: "tags-field" });
-  const mount = (values) => {
-    editor = listEditor({
-      value: values, itemLabel: "Tag", placeholder: "e.g. prod", addLabel: "+ add tag", emptyText: "No tags.", mono: false,
-    });
-    holder.replaceChildren(editor.node);
-  };
-  if (error) holder.replaceChildren(el("p", { class: "hint" }, `Tags could not be loaded: ${error}`));
-  else mount(saved);
-  const read = () => (error ? [...saved] : editor.read());
-  const isChanged = () => !error && JSON.stringify(read()) !== JSON.stringify(saved);
-  return {
-    node: fieldGroup("Tags", holder, { hint: error ? null : el("span", { class: "hint" }, "Saved tags are shown as the server stores them.") }),
-    read,
-    isChanged,
-    async save(target = name) {
-      if (!isChanged()) return;
-      saved = await saveTags(kind, target, read());
-      mount(saved);
-    },
-  };
-}
-
 async function saveTags(kind, target, values) {
   try {
     const stored = await api.putTags(kind, target, values);
@@ -75,7 +38,7 @@ async function saveTags(kind, target, values) {
 
 let nextSuggestionsId = 0;
 
-/** Edit tags as chips with the same read, dirty and post-entity-save contract as tagsField. */
+/** Edit tags as chips. Save changes under the target name after saving the entity. */
 export function tagChips(kind, name, tags = [], { error = null, suggestions = [] } = {}) {
   let saved = [...tags];
   let values = [...saved];
@@ -94,6 +57,8 @@ export function tagChips(kind, name, tags = [], { error = null, suggestions = []
   const editor = el("span", {}, add);
   const changed = () => node.dispatchEvent(new Event("change", { bubbles: true }));
   function render() {
+    add.className = values.length ? "btn btn-icon tag-add" : "btn btn-sm tag-add tag-add--empty";
+    add.textContent = values.length ? "+" : "+ Tags";
     const removeButtons = [];
     const badges = values.map((tag, index) => {
       const { bg, fg } = tagColor(tag);

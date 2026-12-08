@@ -1,14 +1,13 @@
 // Searchable list and editor shell for configuration collections.
 // `entityPage` draws the header, the list and the editor for `#/<route>/<name>` or `#/<route>/new`;
-// `entityForm` is the editor inside that peek: Name, the page's sections, the error line, and the actions row with
-// delete (two-step) and save. Both are API-free: pages pass what loading, saving and deleting do.
+// `entityForm` draws the shared editor header above the page's sections. Both are API-free:
+// pages pass what loading, saving and deleting do.
 
 import { encodeSegment } from "../core/api.js";
 import { append, el } from "../core/dom.js";
 import { distinctTags, groupByTag, searchNames, sortNames, tagColor, UNTAGGED } from "../core/tag-view.js";
 import { card } from "./card.js";
-import { deleteControl } from "./confirm.js";
-import { NEW, field, textInput, validateName } from "./form.js";
+import { NEW, textInput, validateName } from "./form.js";
 import { compactRow, listRow } from "./list.js";
 import { pageHeader } from "./page.js";
 import { createDirtyTracker, openPeek } from "./peek.js";
@@ -194,13 +193,11 @@ export async function entityPage(main, context, options) {
  * @param {typeof validateName} [options.validate] validator for the entity identifier
  * @param {boolean} [options.renamable] an existing entry's Name can be edited (rename on save)
  * @param {string} [options.namePlaceholder]
- * @param {string|null} [options.nameHint]
- * @param {Array<Node|null>} [options.beside] fields in the grid next to Name
  * @param {Array<Node|Node[]|null>} options.sections the rest of the form, in order
  * @param {Array<Node|null>} [options.lead] notices above everything
  * @param {string|null} [options.notice] the page's `context.notice`: "Saved." shows next to the button, any other
  *   text as a note at the top
- * @param {boolean} [options.requireChanges] keep the save button disabled until something changed (defaults to true for header layout)
+ * @param {boolean} [options.requireChanges] keep the save button disabled until something changed (defaults to true)
  * @param {(() => boolean)|null} [options.isChanged] value-based dirty check (createDirtyTracker `isChanged`); a changed
  *   Name always counts
  * @param {(name: string) => Promise<{ hash?: string, refresh?: string|null, done?: string }|void>} options.save
@@ -210,76 +207,60 @@ export async function entityPage(main, context, options) {
  * @param {(() => Promise<unknown>)|null} [options.remove] deletes the entry; the panel then goes back to `back`
  * @param {string} options.back the list hash
  * @param {(options?: { notice?: string|null }) => Promise<unknown>} [options.refresh] the page's context.refresh
- * @param {"classic"|"header"} [options.layout] place the name and actions in the editor header
- * @param {{badge?: Node, description?: HTMLInputElement, tags?: Node, status?: Node}|null} [options.header] header content: `badge` beside the name, the rest below it
+ * @param {{badge?: Node, description?: HTMLTextAreaElement, tags?: Node, status?: Node}|null} [options.header] header content: badge and tags beside the name, followed by description and status
  * @param {Array<{label: string, onSelect: () => void|Promise<void>, danger?: boolean, confirmLabel?: string}>} [options.menuItems]
  *   actions preceding Delete in the header menu
  * @param {string} [options.className] extra form classes
  * @returns {{ form: HTMLFormElement, tracker: ReturnType<typeof createDirtyTracker>, isDirty: () => boolean,
- *   status: HTMLElement, nameInput: HTMLInputElement, sync: () => void, hideHead?: true }}
+ *   status: HTMLElement, nameInput: HTMLInputElement, sync: () => void, hideHead: true }}
  */
 export function entityForm({
-  name, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = null, nameHint = null, beside = [], sections, lead = [], notice: flash = null,
-  layout = "classic", requireChanges = layout === "header", isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
+  name, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = null, sections, lead = [], notice: flash = null,
+  requireChanges = true, isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
   header = null, menuItems = [],
 }) {
   const isNew = name === null;
-  const inHeader = layout === "header";
   const nameInput = textInput(isNew ? "" : name, {
     required: true, disabled: !isNew && !renamable, "aria-label": nameLabel, placeholder: namePlaceholder,
   });
-  const nameField = field(nameLabel, nameInput, { hint: nameHint ? el("span", { class: "hint" }, nameHint) : null });
   const nameChanged = () => !isNew && nameInput.value.trim() !== name;
   const tracker = createDirtyTracker(null, { isChanged: isChanged ? () => nameChanged() || isChanged() : null });
   const status = errorLine();
   const done = el("p", { class: "hint form-status", role: "status" }, flash === SAVED ? flash : null);
-  const button = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create" : inHeader ? "Save" : "Save changes");
-  const unsaved = inHeader ? el("span", { class: "unsaved", role: "status" }, "Unsaved") : null;
+  const button = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create" : "Save");
+  const unsaved = el("span", { class: "unsaved", role: "status" }, "Unsaved");
   let busy = false;
   const sync = () => {
     const dirty = tracker.isDirty();
     button.disabled = busy || (requireChanges && !isNew && !dirty);
     if (dirty) done.textContent = "";
-    if (unsaved) {
-      if (dirty) unsaved.removeAttribute("hidden");
-      else unsaved.setAttribute("hidden", "");
-    }
+    unsaved.hidden = !dirty;
   };
   tracker.onChange(sync);
   const setBusy = (value) => { busy = value; sync(); };
-  const deletion = inHeader || isNew || !remove ? null : deleteControl({
-    label: removeLabel,
-    onDelete: remove,
-    status,
-    backHash: back,
-    onDeleted: () => tracker.release(),
-    setBusy,
+  const nameSlot = el("div", {}, isNew ? nameInput : el("h2", { class: "editor-name mono" }, name));
+  const actions = [...menuItems];
+  if (renamable && !isNew) actions.unshift({
+    label: "Rename",
+    onSelect: () => {
+      nameSlot.replaceChildren(nameInput);
+      nameInput.focus();
+    },
   });
-  const headerBlock = inHeader ? (() => {
-    const nameSlot = el("div", {}, isNew ? nameInput : el("h2", { class: "editor-name mono" }, name));
-    const actions = [...menuItems];
-    if (renamable && !isNew) actions.unshift({
-      label: "Rename",
-      onSelect: () => {
-        nameSlot.replaceChildren(nameInput);
-        nameInput.focus();
-      },
-    });
-    if (remove && !isNew) actions.push({
-      label: removeLabel,
-      danger: true,
-      setBusy,
-      onStatus: (message) => { status.textContent = message; },
-      onSelect: async () => {
-        await remove();
-        tracker.release();
-        location.hash = back;
-      },
-    });
-    return editorHeader({ ...header, name: nameSlot, actions: [
-      done, unsaved, button, !isNew && actions.length ? moreMenu(actions) : null,
-    ] });
-  })() : null;
+  if (remove && !isNew) actions.push({
+    label: removeLabel,
+    danger: true,
+    setBusy,
+    onStatus: (message) => { status.textContent = message; },
+    onSelect: async () => {
+      await remove();
+      tracker.release();
+      location.hash = back;
+    },
+  });
+  const headerBlock = editorHeader({ ...header, name: nameSlot, status: [header?.status, status], actions: [
+    done, unsaved, button, !isNew && actions.length ? moreMenu(actions) : null,
+  ] });
   const form = el("form", { class: className ? `form ${className}` : "form", onsubmit: async (event) => {
     event.preventDefault();
     if (button.disabled) return;
@@ -316,14 +297,10 @@ export function entityForm({
     sync();
   } },
   headerBlock,
-  inHeader ? status : null,
   flash && flash !== SAVED ? notice(flash, { tone: "info" }) : null,
   lead,
-  inHeader ? beside : beside.some(Boolean) ? el("div", { class: "form-grid" }, nameField, beside) : nameField,
-  sections,
-  inHeader ? null : status,
-  inHeader ? null : el("div", { class: "form-actions" }, deletion, el("div", { class: "form-actions-end" }, done, button)));
+  sections);
   tracker.attach(form);
   sync();
-  return { form, tracker, isDirty: tracker.isDirty, status, nameInput, sync, ...(inHeader ? { hideHead: true } : {}) };
+  return { form, tracker, isDirty: tracker.isDirty, status, nameInput, sync, hideHead: true };
 }
