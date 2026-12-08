@@ -123,6 +123,7 @@ v2.2 の Chat と委譲を本番で使いながら、引っかかった所を直
 - [ ] `openai` driver に道具と自前のループを持たせる。
 - [ ] ファイルの巻き戻し (Git または Claude のチェックポイント)。
 - [ ] ACP のネイティブ分岐 (ターン位置の cursor に対応するエージェント)。
+- [ ] MCP のツールを 1 つずつ止める (使う場面は少ない見込み)。方針は B: すべての MCP を Kotoyose の中継 (`mcp-bridge` を広げる) に通し、止めたツールを `tools/list` から消して `tools/call` も断る。CLI ごとの設定 (Claude `disallowedTools`、Codex `disabled_tools`、Gemini `excludeTools`) は ACP の CLI で置き場がなく、承認で断る方法は一覧に残るので採らない。着手前に中継の遅延、stdio 型、isolated、Child 上の MCP を確かめる。
 
 ## リリース後の確認対象
 
