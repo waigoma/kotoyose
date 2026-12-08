@@ -146,25 +146,11 @@ a:hover { color: #6fd3c3; }
   flex-direction: column;
   gap: 10px;
 }
-.sidebar-session {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 0 0 12px;
-  border-top: 1px solid var(--hairline);
-}
-.sidebar-user {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--text-3);
-  overflow-wrap: anywhere;
-}
-.sidebar-user-name {
-  color: var(--text-2);
-}
-.sidebar-signout {
-  flex: none;
+.sidebar-settings-title {
+  padding: 0 12px;
+  margin-top: 16px;
+  font-size: 16px;
+  font-weight: 600;
 }
 
 /* ── main and page chrome ─────────────────────────── */

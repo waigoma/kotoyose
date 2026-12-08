@@ -41,5 +41,5 @@ test("client summary and enrollment helpers", () => {
   const client = { places: ["isolated", "child:win", "child:gone"] };
   assert.deepEqual(endpoint.unenrolledPlaces(client, new Set(["child:win"])), ["child:gone"]);
   assert.deepEqual(endpoint.unenrolledPlaces(client, null), []);
-  assert.equal(endpoint.clientHash("a b"), "#/endpoint/clients/a%20b");
+  assert.equal(endpoint.clientHash("a b"), "#/settings/endpoint/clients/a%20b");
 });

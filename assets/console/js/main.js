@@ -21,17 +21,14 @@ import { renderChat } from "./pages/chat/index.js";
 import { renderChildren } from "./pages/children/index.js";
 import { renderCombos } from "./pages/combos/index.js";
 import { renderDashboard } from "./pages/dashboard/index.js";
-import { renderEndpoint } from "./pages/endpoint/index.js";
 import { renderModels } from "./pages/models/index.js";
 import { renderExecutions } from "./pages/executions/index.js";
 import { renderImports } from "./pages/imports/index.js";
-import { renderLimits } from "./pages/limits/index.js";
-import { renderMachine } from "./pages/machine/index.js";
 import { renderMcps } from "./pages/mcps/index.js";
 import { renderPlaces } from "./pages/places/index.js";
 import { renderPrompts } from "./pages/prompts/index.js";
 import { renderProviders } from "./pages/providers/index.js";
-import { renderSecrets } from "./pages/secrets/index.js";
+import { renderSettings, settingsSection, SETTINGS_SECTIONS } from "./pages/settings/index.js";
 import { renderSkills } from "./pages/skills/index.js";
 import { renderToolsets } from "./pages/toolsets/index.js";
 import { renderSources } from "./pages/sources/index.js";
@@ -39,9 +36,9 @@ import { renderUsage } from "./pages/usage/index.js";
 
 const PAGES = {
   dashboard: renderDashboard,
+  settings: renderSettings,
   chat: renderChat,
   providers: renderProviders,
-  endpoint: renderEndpoint,
   children: renderChildren,
   combos: renderCombos,
   aliases: renderAliases,
@@ -56,9 +53,6 @@ const PAGES = {
   usage: renderUsage,
   imports: renderImports,
   executions: renderExecutions,
-  machine: renderMachine,
-  secrets: renderSecrets,
-  limits: renderLimits,
 };
 
 async function handleSignOut() {
@@ -79,26 +73,53 @@ async function load() {
   };
 }
 
+let host = null;
+let sidebar;
+let consoleHash = "#/dashboard";
+let hostRequest = 0;
+
+async function refreshHost() {
+  const request = ++hostRequest;
+  try {
+    const view = await api.hostUpdate();
+    if (request === hostRequest) {
+      host = view;
+      sidebar?.setHost(host);
+    }
+  } catch {
+    // The Console remains usable when host update information cannot be loaded.
+  }
+}
+
 /** Draw the sidebar and an empty #main. Without the configuration no page can render, so say why and stop. */
-function frame({ page, data: { config, configError, session } }) {
+function frame({ page, rest, data: { config, configError, session } }) {
   const counts = { attention: undefined };
   const main = el("main", { class: "main", id: "main" });
-  document.getElementById("app").replaceChildren(
-    renderSidebar({ current: page, config, counts, session, onSignOut: handleSignOut }),
-    main,
-  );
+  if (page !== "settings") consoleHash = location.hash;
+  sidebar?.closeAccountMenu();
+  sidebar = renderSidebar({
+    current: page, config, counts, host, session, onSignOut: handleSignOut,
+    sections: SETTINGS_SECTIONS, section: settingsSection(rest[0]).key, consoleHash,
+  });
+  document.getElementById("app").replaceChildren(sidebar, main);
   if (configError) {
     destroyPeek();
     main.append(el("p", { class: "error", role: "alert" },
       `Could not load the configuration: ${configError.message}`));
     return null;
   }
-  return { main, context: { config, counts } };
+  return { main, context: { config, counts, refreshHost } };
 }
 
 const router = createRouter({
   pages: PAGES,
   fallback: "dashboard",
+  redirects: {
+    machine: "settings/general",
+    endpoint: "settings/endpoint",
+    secrets: "settings/secrets",
+    limits: "settings/limits",
+  },
   load,
   frame,
   hooks: {
@@ -126,4 +147,11 @@ window.addEventListener("beforeunload", (event) => {
   event.returnValue = "";
 });
 
+document.addEventListener("keydown", (event) => {
+  if (event.defaultPrevented || !event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.key !== ",") return;
+  event.preventDefault();
+  if (!/^#\/settings(?:[/?]|$)/.test(location.hash)) location.hash = "#/settings/general";
+});
+
+refreshHost();
 router.start();
