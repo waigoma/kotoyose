@@ -239,7 +239,7 @@ a:hover { color: #6fd3c3; }
 .entity-split {
   display: grid;
   grid-template-columns: 240px minmax(0, 760px);
-  gap: 24px;
+  gap: 32px;
   align-items: start;
 }
 .entity-list-pane {

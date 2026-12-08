@@ -79,11 +79,27 @@ function apply(data, { replace }) {
   store.checkedAt = newest(store.items, data?.checked_at);
 }
 
-/** Fetch the cached status. A 404 (older backend) hides the status UI; other failures leave every server unchecked. */
+/** A cached result younger than this is shown as is; an older or missing one is checked again when the page opens. */
+export const AUTO_CHECK_AFTER_MS = 5 * 60 * 1000;
+
+/** The servers among `names` whose cached result is missing or older than `maxAgeMs` at time `now`. */
+export function staleNames(names, items, now, maxAgeMs = AUTO_CHECK_AFTER_MS) {
+  return names.filter((name) => {
+    const at = Date.parse(items?.[name]?.checked_at ?? "");
+    return !Number.isFinite(at) || now - at > maxAgeMs;
+  });
+}
+
+/**
+ * Fetch the cached status, then check again the servers whose result is missing or stale.
+ * A 404 (older backend) hides the status UI; other failures leave every server unchecked and check nothing.
+ */
 export async function loadStatus() {
+  let loaded = false;
   try {
     apply(await api.mcpStatus(), { replace: true });
     store.supported = true;
+    loaded = true;
   } catch (error) {
     if (error?.status === 404) {
       store.supported = false;
@@ -94,6 +110,9 @@ export async function loadStatus() {
     }
   }
   notify();
+  if (!loaded || store.allBusy) return;
+  const stale = staleNames(store.names, store.items, Date.now()).filter((name) => !isBusy(name));
+  if (stale.length) void refreshStatus(stale);
 }
 
 /** Re-check `names` (all servers when null) and merge the answer. Resolves when the checks are done. */
@@ -105,8 +124,7 @@ export async function refreshStatus(names = null) {
   try {
     apply(await api.refreshMcpStatus(names), { replace: !names });
   } catch (error) {
-    if (error?.status === 404) store.supported = false;
-    else store.failure = error?.message || "Check failed.";
+    store.failure = error?.status === 404 ? "This server is no longer configured; reload the page." : error?.message || "Check failed.";
   } finally {
     if (names) for (const name of names) store.busy.delete(name); else store.allBusy = false;
     notify();
@@ -177,7 +195,9 @@ export function statusOf(name) {
 
 /** Redraw the header on draft changes or updates to the cached status. */
 export function headerStatusSlot({ getStatus, isChecking, onCheck, onRedraw }) {
-  const button = el("button", { class: "btn btn-sm", type: "button", onclick: onCheck }, "Check again");
+  const button = el("button", {
+    class: "btn btn-icon", type: "button", "aria-label": "Check again", title: "Check again", onclick: onCheck,
+  }, el("span", { "aria-hidden": "true" }, "↻"));
   const state = el("span", { class: "mcp-header-state", role: "status" });
   const line = el("span", { class: "row-status" }, state, button);
   return createSlot(() => {

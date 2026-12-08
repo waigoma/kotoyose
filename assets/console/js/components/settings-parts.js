@@ -6,10 +6,11 @@ import { confirmButton } from "./confirm.js";
 import { textInput } from "./form.js";
 
 /** Lay out the editor's identity and actions above its fields. */
-export function editorHeader({ name, description, tags, status, actions }) {
+export function editorHeader({ name, badge, description, tags, status, actions }) {
   description?.setAttribute("placeholder", "Add a description…");
   return el("div", { class: "editor-header" },
-    el("div", { class: "editor-identity" }, name, description, tags, status),
+    el("div", { class: "editor-identity" }, badge ? el("div", { class: "editor-name-row" }, name, badge) : name,
+      description, tags, status),
     el("div", { class: "editor-actions" }, actions));
 }
 
@@ -255,7 +256,7 @@ export function itemList({ title, unit, units = `${unit}s`, items, options, desc
 /** Open editor actions, using the existing two-click confirmation for destructive items. */
 export function moreMenu(items) {
   let menu;
-  const trigger = action("⋯", { "aria-label": "More actions", "aria-expanded": "false", onclick: () => {
+  const trigger = action("⋯", { class: "btn btn-icon", "aria-label": "More actions", "aria-expanded": "false", onclick: () => {
     if (menu) return menu.close();
     const status = el("p", { class: "hint", role: "status" });
     const buttons = items.map(({ label, onSelect, danger, confirmLabel, setBusy, onStatus }) => {

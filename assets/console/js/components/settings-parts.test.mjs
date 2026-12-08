@@ -10,7 +10,7 @@ import * as tags from "./tags-field.js";
 
 const parts = () => import("./settings-parts.js");
 const button = (node, label) => node.all("button").find((item) =>
-  (item.className.includes("search-option") ? item.querySelector("span")?.textContent ?? item.textContent : item.textContent) === label);
+  (item.className.includes("search-option") ? item.querySelector("span")?.textContent ?? item.textContent : item.textContent) === label || item.getAttribute("aria-label") === label);
 const byClass = (node, tag, name) => node.all(tag).find((item) => item.className.split(" ").includes(name));
 const key = (value) => ({ key: value, bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; } });
 const options = [
@@ -124,7 +124,7 @@ test("tagChips adds a tag with Enter and removes with ✕", async (t) => {
   const put = t.mock.method(api, "putTags", async () => ({ tags: ["coding"] }));
   const chips = tags.tagChips("alias", "n", ["old"]);
   body.append(chips.node);
-  await button(chips.node, "+ Tag").click();
+  await button(chips.node, "Add tag").click();
   const input = chips.node.querySelector("input");
   input.value = "coding";
   await input.fire("keydown", key("Enter"));
@@ -142,7 +142,7 @@ test("typing and canceling a tag keeps the form clean", async () => {
   const chips = tags.tagChips("alias", "n", ["old"]);
   const panel = entityForm({ name: "n", layout: "header", header: { tags: chips.node }, sections: [], save() {} });
   body.append(panel.form);
-  await button(chips.node, "+ Tag").click();
+  await button(chips.node, "Add tag").click();
   const input = chips.node.querySelector("input");
   input.value = "discarded";
   for (const type of ["input", "change"]) {
