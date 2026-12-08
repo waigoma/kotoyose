@@ -899,6 +899,27 @@ async fn agents_finishing_together_share_one_wake() {
 }
 
 #[tokio::test]
+async fn automatic_wake_does_not_launch_while_draining() {
+    let state = state();
+    let key = "draining-wake";
+    send(&state, key).await;
+    enqueue(&state, key, "completed-child");
+    state.work.drain(true);
+    assert!(state.delegation.try_wake(&state, "admin", key).is_none());
+    assert!(state.turns.reserve("admin", key).is_ok());
+    assert_eq!(state.delegation.wake_status("admin", key), (false, None));
+
+    state.work.drain(false);
+    state
+        .delegation
+        .try_wake(&state, "admin", key)
+        .unwrap()
+        .await
+        .unwrap();
+    wait_for_chain(&state, key, 1).await;
+}
+
+#[tokio::test]
 async fn the_chain_stops_at_the_limit() {
     let state = state();
     let key = "limit";

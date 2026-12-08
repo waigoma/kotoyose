@@ -36,7 +36,7 @@ function blockedModelsSection(client) {
 /** Open the peek for `selectedName` (a client, or NEW_CLIENT); does nothing without a selection. */
 export function openClientPeek({ config, selectedName, clients, enrolled, refresh }) {
   if (!selectedName) return;
-  const onClose = () => { location.hash = "#/endpoint"; };
+  const onClose = () => { location.hash = "#/settings/endpoint"; };
   const isNew = selectedName === NEW_CLIENT;
   const existing = isNew ? null : clients.find((client) => client.name === selectedName);
   if (!isNew && !existing) {
@@ -45,7 +45,7 @@ export function openClientPeek({ config, selectedName, clients, enrolled, refres
       subtitle: "Not found",
       body: el("div", { class: "stack" },
         errorState(`Client "${selectedName}" was not found.`),
-        el("a", { href: "#/endpoint" }, "Back to Endpoint")),
+        el("a", { href: "#/settings/endpoint" }, "Back to Endpoint")),
       onClose,
     });
     return;

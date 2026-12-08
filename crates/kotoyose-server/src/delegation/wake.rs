@@ -154,7 +154,7 @@ impl Delegation {
         owner: &str,
         key: &str,
     ) -> Option<tokio::task::JoinHandle<()>> {
-        if owner != ADMIN_OWNER || !self.should_wake(owner, key) {
+        if owner != ADMIN_OWNER || state.work.is_draining() || !self.should_wake(owner, key) {
             return None;
         }
         let (delegation, state, owner, key) = (
@@ -178,7 +178,7 @@ impl Delegation {
         key: &str,
         lease: ConversationLease,
     ) {
-        if !self.should_wake(owner, key) {
+        if state.work.is_draining() || !self.should_wake(owner, key) {
             return;
         }
         let conversation = (owner.to_owned(), key.to_owned());

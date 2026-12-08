@@ -1,14 +1,16 @@
 import { text } from '../text.js';
+import { dot } from '../console/components/badge.js';
+import { loginBadges } from './status.js';
 import { button, element, field, message } from '../view.js';
 import { api, closed, operate } from '../session.js';
+import { checkProviderLogin, loginStates, observeProviders, setLoginState } from './store.js';
 
 export function createLoginControls(cards, isLoading) {
-  const loginStates = new Map();
   const startingLogins = new Set();
   const cancellingLogins = new Set();
   const pollingLogins = new Set();
   const loginStatusText = {
-    checking: text.loading,
+    checking: text.checkingLogin,
     logged_in: text.loggedIn,
     logged_out: text.loggedOut,
     login_required: text.loginExpired,
@@ -21,11 +23,12 @@ export function createLoginControls(cards, isLoading) {
 
   function updateControls() {
     const busy = isLoading();
-    const loginBusy = startingLogins.size > 0 || [...loginStates.values()].some((view) => view.state === 'running');
-    for (const { provider, runtime, loginButton, primaryLoginButton, cancelButton } of cards()) {
-      if (runtime) runtime.disabled = closed || busy || loginBusy;
-      if (loginButton) loginButton.disabled = closed || busy || startingLogins.has(provider.id);
-      if (primaryLoginButton) primaryLoginButton.disabled = closed || busy || startingLogins.has(provider.id);
+    for (const { provider, runtime, loginButton, cancelButton } of cards()) {
+      const state = loginStates.get(provider.id)?.state;
+      const checking = state === 'checking';
+      const starting = startingLogins.has(provider.id);
+      if (runtime) runtime.disabled = closed || busy || checking || starting || state === 'running';
+      if (loginButton) loginButton.disabled = closed || busy || checking || starting;
       if (cancelButton) cancelButton.disabled = closed || cancellingLogins.has(provider.id);
     }
   }
@@ -38,7 +41,9 @@ export function createLoginControls(cards, isLoading) {
     const needsLogin = ['logged_out', 'login_required'].includes(view.state);
     const terminalHint = !provider.local_login && needsLogin && view.command
       ? text.loginInTerminal(view.command) : '';
-    if ((!provider.local_login && view.state !== 'logged_in' && view.state !== 'login_required' && !terminalHint) || view.state === 'unsupported') {
+    const showStatus = provider.local_login || card.checkLogin || terminalHint
+      || ['checking', 'logged_in', 'login_required', 'failed'].includes(loginStates.get(provider.id)?.state);
+    if (!showStatus || view.state === 'unsupported') {
       login.replaceChildren();
       if (view.message || view.command) {
         if (view.message) login.append(element('p', 'hint', view.message));
@@ -49,11 +54,10 @@ export function createLoginControls(cards, isLoading) {
       }
       return;
     }
-    const dot = element('span', view.state === 'logged_in' ? 'dot positive' : 'dot');
-    dot.setAttribute('aria-hidden', 'true');
+    const [tone] = Object.hasOwn(loginBadges, view.state) ? loginBadges[view.state] : [];
     const status = element('div', 'row-status');
     const statusLabel = view.state === 'unknown' && !card.cliAvailable ? text.loginUnavailable : loginStatusText[view.state];
-    status.append(dot, element('span', '', view.state === 'login_required' ? statusLabel : terminalHint || statusLabel));
+    status.append(dot(tone), element('span', '', view.state === 'login_required' ? statusLabel : terminalHint || statusLabel));
     const line = element('div', 'status-row');
     line.append(status);
     const signedInState = view.state === 'logged_in' || needsLogin;
@@ -62,20 +66,23 @@ export function createLoginControls(cards, isLoading) {
       if (needsLogin) card.loginButton.className += ' btn-primary';
       line.append(card.loginButton);
     }
-    if (view.state === 'running') {
+    if (provider.local_login && view.state === 'running') {
       card.cancelButton = button(text.cancelLogin, () => cancelLogin(provider.id));
       line.append(card.cancelButton);
     }
     login.replaceChildren(line);
-    if (view.state === 'login_required' && terminalHint && !provider.local_login) {
-      login.append(element('p', 'hint', terminalHint));
+    if (view.state === 'login_required' && !provider.local_login) {
+      const guidance = provider.login;
+      const hint = guidance?.command?.length
+        ? text.loginInstructions(guidance.cli_name, guidance.command.join(' ')) : text.loginTerminalHint;
+      login.append(element('p', 'hint', terminalHint || hint));
     }
     if (view.state === 'failed') {
       if (view.message) login.append(element('p', 'hint', view.message));
       const command = view.command || provider.login?.command.join(' ');
       if (command) login.append(element('p', 'hint', text.loginInTerminal(command)));
     }
-    if (view.state !== 'running' || !view.url) return;
+    if (!provider.local_login || view.state !== 'running' || !view.url) return;
 
     if (/^https?:\/\//i.test(view.url)) {
       const link = element('a', 'login-link', text.loginLink);
@@ -108,16 +115,16 @@ export function createLoginControls(cards, isLoading) {
     return form;
   }
 
-  function setLogin(provider, view) {
-    if (JSON.stringify(loginStates.get(provider)) === JSON.stringify(view)) return;
-    loginStates.set(provider, view);
+  observeProviders((change, provider) => {
+    if (change !== 'login') return;
     for (const card of cards()) {
       if (card.provider.id !== provider || !card.login) continue;
       renderLogin(card);
       card.refreshPrimary?.();
     }
     updateControls();
-  }
+    if (loginStates.get(provider)?.state === 'running') watchLogin(provider);
+  });
 
   async function watchLogin(provider) {
     if (pollingLogins.has(provider)) return;
@@ -131,16 +138,16 @@ export function createLoginControls(cards, isLoading) {
         const view = await api(`login/${provider}`);
         if (loginStates.get(provider) === previous && !cancellingLogins.has(provider)) {
           succeeded = view.state === 'succeeded';
-          setLogin(provider, succeeded ? { state: 'checking' } : view);
+          setLoginState(provider, succeeded ? { state: 'checking' } : view);
         }
       }
     } catch (error) {
-      setLogin(provider, { state: 'failed' });
+      setLoginState(provider, { state: 'failed' });
       message('components-message', error.message, true);
     } finally {
       pollingLogins.delete(provider);
     }
-    if (succeeded) await checkLogin(provider, () => !closed);
+    if (succeeded) await checkProviderLogin(provider);
   }
 
   function startLogin(provider) {
@@ -149,10 +156,9 @@ export function createLoginControls(cards, isLoading) {
     updateControls();
     operate('components-message', null, async () => {
       try {
-        setLogin(provider, await api(`login/${provider}`, {}));
-        watchLogin(provider);
+        setLoginState(provider, await api(`login/${provider}`, {}));
       } catch (error) {
-        setLogin(provider, { state: 'failed' });
+        setLoginState(provider, { state: 'failed' });
         throw error;
       } finally {
         startingLogins.delete(provider);
@@ -167,7 +173,7 @@ export function createLoginControls(cards, isLoading) {
     updateControls();
     operate('components-message', null, async () => {
       try {
-        setLogin(provider, await api(`login/${provider}`, undefined, 'DELETE'));
+        setLoginState(provider, await api(`login/${provider}`, undefined, 'DELETE'));
       } finally {
         cancellingLogins.delete(provider);
         updateControls();
@@ -175,20 +181,5 @@ export function createLoginControls(cards, isLoading) {
     });
   }
 
-  async function checkLogin(provider, isCurrent) {
-    if (pollingLogins.has(provider) || startingLogins.has(provider)) return;
-    setLogin(provider, { state: 'checking' });
-    try {
-      const view = await api(`login/status/${provider}`, {});
-      if (!isCurrent()) return;
-      setLogin(provider, view);
-      if (view.state === 'running') watchLogin(provider);
-    } catch (error) {
-      if (!isCurrent()) return;
-      setLogin(provider, { state: 'failed' });
-      message('components-message', error.message, true);
-    }
-  }
-
-  return { loginStates, renderLogin, startLogin, checkLogin, setLogin, updateControls };
+  return { loginStates, renderLogin, updateControls };
 }

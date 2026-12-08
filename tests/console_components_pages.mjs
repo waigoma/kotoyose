@@ -108,13 +108,11 @@ test("sidebar follows the regrouped menu order", () => {
     ["Models", ["Providers", "Models", "Combos"]],
     ["Agents", ["Aliases", "Toolsets"]],
     ["Library", ["Prompts", "Skills", "MCPs", "Sources"]],
-    ["Machines", ["Host", "Children", "Places"]],
+    ["Machines", ["Children", "Places"]],
     ["Monitor", ["Usage", "Imports", "Executions"]],
-    ["Settings", ["Endpoint", "Secrets", "Limits"]],
   ]);
-  const sidebar = renderSidebar({ current: "machine", config: modelConfig, counts: {} });
+  const sidebar = renderSidebar({ current: "children", config: modelConfig, counts: {} });
   assert.equal(sidebar.all("a").find((link) => link.getAttribute("data-nav") === "models").textContent, "Models");
-  assert.equal(sidebar.all("a").find((link) => link.textContent === "Host").getAttribute("href"), "#/machine");
 });
 
 test("the legacy engines route redirects to models", async () => {
@@ -125,6 +123,7 @@ test("the legacy engines route redirects to models", async () => {
   window.addEventListener = () => {};
   api.config = async () => ({});
   api.session = async () => ({});
+  api.hostUpdate = async () => null;
   await load("main.js");
   await flush();
   window.addEventListener = previous;

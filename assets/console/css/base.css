@@ -59,10 +59,10 @@ a:hover { color: #6fd3c3; }
   position: sticky;
   top: 0;
   height: 100vh;
-  overflow-y: auto;
 }
 
 .sidebar-bar {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -77,6 +77,10 @@ a:hover { color: #6fd3c3; }
   flex-direction: column;
   gap: 20px;
   flex: 1 1 auto;
+  min-height: 0;
+}
+.sidebar-drawer > nav {
+  overflow-y: auto;
 }
 
 .brand {
@@ -141,30 +145,17 @@ a:hover { color: #6fd3c3; }
 .nav-link[aria-current="page"] .nav-count { color: var(--accent); }
 
 .sidebar-foot {
+  flex: none;
   margin-top: auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
-.sidebar-session {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 0 0 12px;
-  border-top: 1px solid var(--hairline);
-}
-.sidebar-user {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--text-3);
-  overflow-wrap: anywhere;
-}
-.sidebar-user-name {
-  color: var(--text-2);
-}
-.sidebar-signout {
-  flex: none;
+.sidebar-settings-title {
+  padding: 0 12px;
+  margin-top: 16px;
+  font-size: 16px;
+  font-weight: 600;
 }
 
 /* ── main and page chrome ─────────────────────────── */
@@ -223,6 +214,9 @@ a:hover { color: #6fd3c3; }
     max-height: calc(100dvh - 57px);
     overflow-y: auto;
     box-shadow: 0 16px 32px rgba(0, 0, 0, 0.45);
+  }
+  .sidebar-drawer > nav {
+    overflow-y: visible;
   }
   .sidebar .nav-section-label {
     margin-top: 12px;

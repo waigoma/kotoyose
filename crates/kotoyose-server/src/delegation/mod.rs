@@ -419,6 +419,10 @@ impl Delegation {
         } else {
             None
         };
+        let booking = state
+            .work
+            .enter()
+            .map_err(|_| ToolError(crate::work_gauge::Draining::MESSAGE.into()))?;
         // 失効側は旗を立ててから台帳を見る。登録が先なら失効側が同期の子を取り消す。
         let task = {
             let mut book = self.book.lock().unwrap();
@@ -472,6 +476,7 @@ impl Delegation {
             guard,
             resolved,
             worktree,
+            booking,
             register: (!existing).then(|| caller.scope()),
         }));
         let started = unit.await;
@@ -668,6 +673,7 @@ struct RunChild {
     resolved: Resolved,
     worktree: Option<worktrees::Request>,
     register: Option<Scope>,
+    booking: crate::work_gauge::WorkGuard,
 }
 
 /// admit 後の起動。失敗したら task を表から外す (枠は戻り、排他は `guard` の破棄で戻る)。
@@ -682,6 +688,7 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
         resolved,
         worktree,
         register,
+        booking,
     } = run;
     let mut created = None;
     if let Some(request) = worktree {
@@ -748,6 +755,7 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
     )
     .await;
     task.bind(turn.clone());
+    drop(booking);
     tokio::spawn(follow(task, turn, mirror, guard, state, created));
     Ok(())
 }
@@ -793,7 +801,10 @@ async fn follow(
     } else if let Scope::Conversation { owner, key } = &task.scope
         && owner == crate::ADMIN_OWNER
     {
-        let wake = ended.reason != Some(CancelReason::Owner);
+        let wake = !matches!(
+            ended.reason,
+            Some(CancelReason::Owner | CancelReason::HostUpdate)
+        ) && !turn.cancelled_for_update();
         state.delegation.notify(
             owner,
             key,
@@ -812,7 +823,7 @@ async fn follow(
                 wake,
             },
         );
-        if wake && state.delegation.should_wake(owner, key) {
+        if wake {
             state.delegation.try_wake(&state, owner, key);
         }
     }

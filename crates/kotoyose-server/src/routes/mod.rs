@@ -1,4 +1,5 @@
 pub(crate) mod admin_api;
+pub(crate) mod admin_host_update;
 pub(crate) mod admin_provider_auth;
 mod handoff;
 pub(crate) mod health;

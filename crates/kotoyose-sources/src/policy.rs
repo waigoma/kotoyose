@@ -72,6 +72,28 @@ impl Endpoints {
         }
     }
 
+    /// リリース API と配布 CDN への匿名 HTTPS 接続を許可する。
+    pub fn releases() -> Self {
+        let mut endpoints = Self::public();
+        endpoints.rules = [
+            "api.github.com",
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+        ]
+        .into_iter()
+        .map(|host| HostRule {
+            scheme: Scheme::Https,
+            host: host.into(),
+            port: 443,
+            path_prefix: "/".into(),
+            auth: AuthScope::Anonymous,
+            addresses: AddressRule::PublicOnly,
+        })
+        .collect();
+        endpoints
+    }
+
     /// テスト用の HTTP オリジン。接続先の IP はループバックに限定する。
     ///
     /// # Panics
@@ -82,6 +104,7 @@ impl Endpoints {
             ("/github/", AuthScope::GithubToken),
             ("/codeload/", AuthScope::Anonymous),
             ("/npm/", AuthScope::Anonymous),
+            ("/releases/", AuthScope::Anonymous),
         ]
         .into_iter()
         .map(|(path_prefix, auth)| HostRule {

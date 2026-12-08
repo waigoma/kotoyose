@@ -30,7 +30,7 @@ function deleteClientControl(client, { status, tracker, setBusy }) {
     onConfirm: async () => {
       await api.deleteClient(client.name);
       tracker.markClean();
-      location.hash = "#/endpoint";
+      location.hash = "#/settings/endpoint";
     },
   });
   return { button, hint: null };

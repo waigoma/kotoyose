@@ -162,6 +162,26 @@ const CHILD_MODULES: &[(&str, &str)] = &[
         "/js/pages/providers.js",
         include_str!("web/js/pages/providers.js"),
     ),
+    (
+        "/js/providers/detail.js",
+        include_str!("web/js/providers/detail.js"),
+    ),
+    (
+        "/js/providers/list.js",
+        include_str!("web/js/providers/list.js"),
+    ),
+    (
+        "/js/providers/status.js",
+        include_str!("web/js/providers/status.js"),
+    ),
+    (
+        "/js/providers/store.js",
+        include_str!("web/js/providers/store.js"),
+    ),
+    (
+        "/js/pages/overview.js",
+        include_str!("web/js/pages/overview.js"),
+    ),
     ("/js/nav.js", include_str!("web/js/nav.js")),
     (
         "/js/pages/connection.js",
@@ -215,6 +235,7 @@ fn router(web: Web) -> Router {
                         include_str!("../../assets/console/css/pages/chat-panels.css"),
                         include_str!("../../assets/console/css/pages/library.css"),
                         include_str!("../../assets/console/css/pages/sources.css"),
+                        include_str!("../../assets/console/css/pages/updates.css"),
                     ),
                 )
             }),
@@ -458,8 +479,9 @@ async fn status(State(web): State<Web>) -> Json<serde_json::Value> {
     let update = web.state.update.view();
     let restart_needed = update.phase == crate::update::Phase::Deferred
         || crate::update::installed_change().is_some();
+    let name = state::Host::load(&web.home).ok().map(|host| host.name);
     Json(json!({
-        "link": state, "version": VERSION, "runner_bytes": bytes,
+        "name": name, "link": state, "version": VERSION, "runner_bytes": bytes,
         "build_id": crate::update::build_id(), "update": update,
         "can_update": crate::update::can_update(), "restart_needed": restart_needed,
         "enrolled": !crate::enrollment::needed(&web.home),

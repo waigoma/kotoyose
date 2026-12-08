@@ -1589,3 +1589,40 @@ p.card-body.muted {
 .settings-item-actions .btn:disabled,
 .btn-icon:disabled { opacity: 0.35; }
 .btn-icon.tag-add { width: 24px; height: 24px; font-size: 15px; line-height: 1; }
+
+/* Host account disclosure */
+.account-menu { position: relative; }
+.account-menu button.nav-link {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.account-menu button.nav-link:hover { background: var(--raised); }
+.account-menu .account-trigger { height: auto; min-height: 44px; justify-content: flex-start; gap: 10px; }
+.account-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  background: var(--tag-1-bg);
+  color: var(--tag-1-fg);
+}
+.account-identity { display: grid; overflow-wrap: anywhere; }
+.account-popup {
+  position: absolute;
+  z-index: 1;
+  inset: auto 0 calc(100% + 6px);
+  padding: 4px;
+  border: 1px solid var(--hairline);
+  border-radius: 8px;
+  background: var(--card);
+}
+.account-popup .nav-link:hover { background: var(--raised); }
+.account-heading { padding: 8px 12px; border-bottom: 1px solid var(--hairline); overflow-wrap: anywhere; }
+.account-popup .account-update { color: var(--accent); }
+.account-popup kbd { margin-left: auto; }

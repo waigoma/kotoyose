@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { installFakeDom, FakeElement } from './fake-dom.mjs';
+import { installFakeDom } from './fake-dom.mjs';
 import { loadChild } from './child-modules.mjs';
 const { text: strings } = await import('/js/text.js');
 
@@ -16,12 +16,13 @@ const emptyPolicy = {
 const status = {
   link: { connection: 'connected', runner: false, work: 0 },
   enrolled: true,
+  name: 'test-desktop',
   version: 'test',
   runner_bytes: 0,
 };
 const emptyComponents = { providers: [], installed: [], };
 
-async function browser(reply, clipboard = []) {
+async function browser(reply, clipboard = [], { hash = '#open-code', storage = new Map() } = {}) {
   const { document } = installFakeDom();
   const create = document.createElement;
   document.createElement = (tag) => {
@@ -43,35 +44,68 @@ async function browser(reply, clipboard = []) {
       : query(selector);
     return element;
   };
-  const elements = new Map(Array.from(html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*\bid="([^"]+)"/g),
-    ([, tag, id]) => [id, document.createElement(tag)]));
-  elements.get('policy-form').append(...['roots', 'mcp', 'local-llm'].map((id) => elements.get(id)));
+  const elements = new Map();
+  const markup = new Map();
+  const stack = [];
+  const voidTags = new Set(['input', 'link', 'meta']);
+  // Build the Child's static element tree so visibility and disabled selectors track the real layout.
+  for (const [raw, closing, tag, attributes] of html.matchAll(/<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/g)) {
+    if (closing) {
+      assert.equal(stack.pop()?.tag, tag, raw);
+      continue;
+    }
+    const node = tag === 'body' ? document.body : document.createElement(tag);
+    node.dataset = {};
+    for (const [, name, value = ''] of attributes.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) {
+      node.setAttribute(name, value);
+      if (name.startsWith('data-')) node.dataset[name.slice(5)] = value;
+      if (name === 'class') node.className = value;
+      if (name === 'open') node.open = true;
+      if (name === 'id') {
+        node.id = value;
+        elements.set(value, node);
+      }
+    }
+    stack.at(-1)?.append(node);
+    if (!voidTags.has(tag) && !raw.endsWith('/>')) stack.push(node);
+    markup.set(node, node.dataset);
+  }
+  const tabs = [...markup.keys()].filter((node) => node.tag === 'button' && node.dataset.page);
+  const select = (page) => {
+    const tab = tabs.find((node) => node.dataset.page === page);
+    assert.ok(tab, page);
+    return tab.fire('click');
+  };
   const progress = elements.get('update-progress');
   Object.defineProperty(progress, 'value', {
     get: () => Number(progress.getAttribute('value') ?? 0),
     set: (value) => { progress.attributes.value = String(value); },
   });
-  elements.get('closed').hidden = true;
-  elements.get('policy-inputs').disabled = true;
-  elements.get('connection-enrollment').append(elements.get('enroll-form'));
-  const tabs = Array.from(html.matchAll(/<button\b[^>]*data-page="([^"]+)"[^>]*>/g), ([markup, page]) => {
-    const id = markup.match(/\bid="([^"]+)"/)?.[1];
-    return Object.assign(elements.get(id) ?? new FakeElement('button'), { dataset: { page } });
+  const form = elements.get('policy-form');
+  Object.defineProperty(form, 'elements', {
+    get: () => ['input', 'select', 'textarea'].flatMap((tag) => form.all(tag)),
   });
-  const pages = tabs.map(({ dataset: { page: id } }) =>
-    Object.assign(elements.get(id), { id, hidden: id !== 'connection' }));
-  const select = (page) => tabs.find((tab) => tab.dataset.page === page).fire('click');
   const intervals = new Map();
   const requests = [];
   const policyBodies = [];
   const timeouts = [];
-  const location = { hash: '#open-code', pathname: '/' };
+  const location = { hash, pathname: '/' };
   document.visibilityState = 'visible';
   document.getElementById = (id) => elements.get(id);
   document.dispatchEvent = (event) => document.fire(event.type, event);
   document.querySelectorAll = (selector) => {
     if (selector === 'button[data-page]') return tabs;
-    if (selector === '.page') return pages;
+    if (selector === '.page') return [...markup.keys()].filter((node) => node.className.split(' ').includes('page'));
+    if (selector.startsWith('[data-')) {
+      const key = selector.slice(6, -1);
+      return [...markup].filter(([, data]) => Object.hasOwn(data, key)).map(([node]) => node);
+    }
+    if (selector.includes(' ')) {
+      return selector.split(', ').flatMap((part) => {
+        const [parent, tag] = part.split(' ');
+        return document.body.all(parent).flatMap((node) => node.all(tag));
+      });
+    }
     return [];
   };
   let timerId = 0;
@@ -82,6 +116,11 @@ async function browser(reply, clipboard = []) {
   });
   Object.assign(globalThis, {
     location,
+    sessionStorage: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, value) => { storage.set(key, String(value)); },
+      removeItem: (key) => { storage.delete(key); },
+    },
     TextDecoderStream,
     history: { replaceState: () => { location.hash = ''; } },
     setInterval: (callback, milliseconds) => {
@@ -111,7 +150,7 @@ async function browser(reply, clipboard = []) {
       let statusCode;
       let data;
       try {
-        [statusCode, data] = reply(request);
+        [statusCode, data] = await reply(request);
       } catch (error) {
         if (request.path === '/api/provider-declarations') {
           [statusCode, data] = [200, { host_fingerprint: '', offers: [] }];
@@ -127,17 +166,25 @@ async function browser(reply, clipboard = []) {
 
   const { declarationCards } = await loadChild();
   return {
-    elements, intervals, location, requests, timeouts, policyBodies,
+    elements, intervals, location, requests, timeouts, policyBodies, storage,
     answerDialog: (accepted) => {
       const dialog = document.body.children.find((node) => node.className === 'confirm-dialog-root');
       assert.ok(dialog, 'confirmation dialog is open');
       return dialog.all('button')[Number(accepted)].fire('click');
     },
     declarations: declarationCards,
-    showWorkspace: () => select('workspace'),
+    select,
     showProviders: () => select('providers'),
-    showConnection: () => select('connection'),
-    showSettings: () => select('settings'),
+    providerButton: (name) => elements.get('provider-list').all('button')
+      .find((button) => button.all('span')[1].textContent === name),
+    showOverview: () => select('overview'),
+    visible: (id) => {
+      for (let node = elements.get(id); node; node = node.parentElement) {
+        if (node.hidden) return false;
+        if (node.parentElement?.tag === 'details' && !node.parentElement.open && node.tag !== 'summary') return false;
+      }
+      return true;
+    },
     visibility: (value) => {
       document.visibilityState = value;
       document.fire('visibilitychange');

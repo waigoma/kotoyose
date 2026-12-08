@@ -2,7 +2,7 @@
 
 ## 未リリース
 
-v2.4 では、`start_agent` で頼んだ非同期の子を親の turn から切り離しました。子は親の会話に属し、turn をまたいで動き続け、終わると親が自動で起きて続きの作業を進めます。
+v2.4 では、`start_agent` で頼んだ非同期の子を親の turn から切り離しました。子は親の会話に属し、turn をまたいで動き続け、終わると親が自動で起きて続きの作業を進めます。あわせて、Host を Console から更新できるようにし、Console の左メニューと Child の画面を作り直しました。
 
 ### 追加・修正
 
@@ -16,6 +16,13 @@ v2.4 では、`start_agent` で頼んだ非同期の子を親の turn から切�
 - Console の動作中 turn の一覧から、子のターンを除きました。
 - Console の設定画面を 2 ペインにし、左の一覧で名前の検索やタグごとの確認、右の編集欄で設定の変更ができるようにしました。Aliases、Toolsets、MCPs の編集欄を整理し、保存ボタンと `⋯` メニューを上部にまとめました。
 - Console の MCPs で、接続確認で取得したツール名と説明を一覧表示し、検索できるようにしました。
+- Console の左メニューを整理し、Host 名のメニューから Settings (General / Updates / Endpoint / Secrets / Limits) を開くようにしました。旧 URL は新しい画面へ転送します。
+- Settings › Updates で、GitHub Releases の確認、sha256 の検証、実行ファイルの差し替えができます。systemd 下では自動で再起動し、実行中の turn は待つか中断するかを選べます。見張り役がない場合は手動の再起動を案内します。Linux x64 の Host のみ対応します。
+- Child の画面を Overview / Providers / Settings に作り直しました。Overview に要対応のカード、Providers に一覧と詳細、Settings に節分けを置き、左下の Child メニューから Settings や停止を開けます。
+- Child の画面を再読み込みしても、セッションを保つようにしました。
+- Windows の Child の実行ファイルとインストーラーに、Kotoyose のアイコンを付けました。Console と Child、トレイにも Kotoyose のロゴを表示します。
+- grok の週の使用量が 0 で使用率が省かれた場合も、使用枠を 0% として表示します。
+- Secrets の、どこからも読まれていなかった「Server settings」(Anthropic の auth token と base URL) を削除しました。
 
 ## 2.3.0 (2026-12-07)
 

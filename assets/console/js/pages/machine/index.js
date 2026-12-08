@@ -58,7 +58,7 @@ function driversCard(drivers = {}) {
   });
 }
 
-export async function renderMachine(main) {
+export async function renderMachine(main, { title = "Machine" } = {}) {
   const reloadStatus = el("p", { class: "hint", role: "status" });
   const reload = el("button", { class: "btn", type: "button", onclick: async () => {
     if (reload.disabled) return;
@@ -76,7 +76,7 @@ export async function renderMachine(main) {
   const body = el("div", { class: "page-stack" }, card({ title: "Host", flush: true, body: loadingState() }));
   main.append(
     pageHeader({
-      title: "Machine",
+      title,
       subtitle: "What this host offers the agents. Reload config re-reads the configuration file from disk.",
       actions: [reloadStatus, reload],
     }),

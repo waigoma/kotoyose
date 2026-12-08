@@ -10,10 +10,12 @@ const consoleRoot = "assets/console/";
 const css = [...read(consoleRoot + "console.css").matchAll(/@import url\("([^"]+)"\);/g)]
   .map(([, path]) => read(consoleRoot + path)).join("");
 
+const csp = read("child-app/src/web.rs").match(/const CSP: &str = "([^"]+)";/)[1];
+
 const responses = new Map([
   ["POST /api/session", { token: "smoke-token" }],
   ["GET /api/status", {
-    enrolled: true, version: "smoke", link: { connection: "connected", host: "smoke-host", runner: false },
+    enrolled: true, name: "smoke-child", version: "smoke", link: { connection: "connected", host: "smoke-host", host_version: "2.4.0", runner: false },
   }],
   ["GET /api/policy", {
     revision: "smoke",
@@ -31,16 +33,21 @@ const responses = new Map([
     installed: [{ id: "claude", system_cli: true, turns_supported: true }],
   }],
   ["GET /api/provider-declarations", { offers: [] }],
-  ["POST /api/login/status/claude", { state: "logged_in" }],
   ["GET /api/host-mcp", { enabled: false }],
   ["GET /api/settings", { revision: "smoke", runner_idle_seconds: 321, autostart: null }],
 ]);
 
 export async function startChildMockServer() {
+  let checkedProviders = false;
   const server = createServer((request, response) => {
+    response.setHeader("Content-Security-Policy", csp);
     request.resume();
     const path = new URL(request.url, "http://localhost").pathname;
-    const result = responses.get(`${request.method} ${path}`);
+    const route = `${request.method} ${path}`;
+    if (route === "GET /api/components/check") checkedProviders = true;
+    const result = route === "POST /api/login/status/claude"
+      ? { state: checkedProviders ? "logged_in" : "login_required" }
+      : responses.get(route === "GET /api/components/check" ? "GET /api/components" : route);
     if (result) {
       response.writeHead(200, { "Content-Type": "application/json" });
       response.end(JSON.stringify(result));
@@ -58,6 +65,9 @@ export async function startChildMockServer() {
         if (path === "/") {
           body = read(web + "index.html");
           type = "text/html";
+        } else if (path === "/favicon.svg") {
+          body = read(consoleRoot + "brand/kotoyose.svg");
+          type = "image/svg+xml";
         } else if (path === "/console.css" || path === "/style.css") {
           body = path === "/console.css" ? css : read(web + "style.css");
           type = "text/css";

@@ -204,7 +204,14 @@ struct Progress {
     block_starts: Vec<i64>,
     approvals: Vec<PendingApproval>,
     terminal: Option<Status>,
+    cancel_origin: Option<CancelOrigin>,
     error_code: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CancelOrigin {
+    Requested,
+    HostUpdate,
 }
 
 /// 実行中または保持期間内の、再購読可能なターン。
@@ -223,6 +230,10 @@ pub struct LiveTurn {
 }
 
 impl LiveTurn {
+    pub(crate) fn cancelled_for_update(&self) -> bool {
+        self.progress.lock().unwrap().cancel_origin == Some(CancelOrigin::HostUpdate)
+    }
+
     pub(crate) fn set_resolved_model(&self, model: String) {
         let _ = self.resolved_model.set(model);
     }
@@ -587,6 +598,43 @@ impl TurnRegistry {
             turn.stopped_at.get_or_init(chrono::Utc::now);
             turn.cancel.send(true).is_ok()
         })
+    }
+
+    /// 全所有者の未終了ターン数を返す。
+    pub fn running_count(&self) -> usize {
+        self.turns
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|turn| turn.progress.lock().unwrap().terminal.is_none())
+            .count()
+    }
+
+    /// 未終了ターンへキャンセルを送り、新たに要求したターン数を返す。
+    pub fn cancel_all(&self) -> usize {
+        self.cancel_all_from(CancelOrigin::Requested)
+    }
+
+    pub(crate) fn cancel_all_for_update(&self) -> usize {
+        self.cancel_all_from(CancelOrigin::HostUpdate)
+    }
+
+    fn cancel_all_from(&self, origin: CancelOrigin) -> usize {
+        let mut count = 0;
+        for turn in self.turns.lock().unwrap().values() {
+            let mut progress = turn.progress.lock().unwrap();
+            if progress.terminal.is_none()
+                && !*turn.cancel.borrow()
+                && turn.cancel.receiver_count() > 0
+            {
+                turn.stopped_at.get_or_init(chrono::Utc::now);
+                if turn.cancel.send(true).is_ok() {
+                    progress.cancel_origin = Some(origin);
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 
     /// 所有者に属する、実行中または保持期間内のターンを返す。

@@ -18,7 +18,7 @@ export const SURFACE_OPTIONS = [
 const SURFACE_LABELS = Object.fromEntries(SURFACE_OPTIONS);
 
 export function clientHash(name) {
-  return `#/endpoint/clients/${encodeSegment(name)}`;
+  return `#/settings/endpoint/clients/${encodeSegment(name)}`;
 }
 
 export function formatPlace(place) {
