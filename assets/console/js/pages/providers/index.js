@@ -21,11 +21,18 @@ const ALL_CONNECTIONS = Symbol();
 let pendingPreview;
 
 function redirectFor(rest, query, connections, config, entries) {
-  const [id, resource] = rest;
+  const [id, resource, connId] = rest;
   if (id === "connection" && resource && rest.length === 2) {
     const conn = connections.find((conn) => conn.id === resource);
     const provider = conn ? connectionProviderId(conn, config) : query?.get("provider") || DEFAULT_PROVIDER;
     return connectionHash(resource, provider);
+  }
+  if (rest.length === 3 && resource === "connection" && connId !== NEW_CONNECTION) {
+    const conn = connections.find((conn) => conn.id === connId);
+    if (conn) {
+      const provider = connectionProviderId(conn, config);
+      if (provider !== id) return connectionHash(connId, provider);
+    }
   }
   if (id && rest.length === 1 && !entries.has(id)) {
     const provider = driverProvider(id, config, entries)

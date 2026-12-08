@@ -44,13 +44,14 @@ export async function loadMachineChoices(select, loadChildren = () => api.childr
 export function connectionForm(conn, { secrets, connections, refresh, defaultProvider, backHash, badge }) {
   const isNew = conn === null;
   const start = conn || {};
-  const auth = start.auth || { kind: "subscription" };
   const provider = isNew
-    ? defaultProvider || "claude"
+    ? (defaultProvider === "openai_compat" ? "openai" : defaultProvider || "claude")
     : (Object.hasOwn(start, "profile") ? start.profile : start.provider) ?? "";
+  const driverId = start.driver || ({ claude: "claude", codex: "codex", openai: "openai", openai_compat: "openai" }[provider] || "acp");
+  const auth = start.auth || { kind: isNew && driverId === "openai" ? "api_key" : "subscription" };
   let suggestedId = isNew ? suggestConnectionId(provider, auth.kind, connections) : null;
   const id = textInput(suggestedId ?? start.id, { required: true, disabled: !isNew, "aria-label": "Connection ID" });
-  const driver = selectInput(start.driver || ({ claude: "claude", codex: "codex", openai: "openai", openai_compat: "openai" }[provider] || "acp"), ["claude", "codex", "acp", "openai"], { "aria-label": "Driver" });
+  const driver = selectInput(driverId, ["claude", "codex", "acp", "openai"], { "aria-label": "Driver" });
   const profile = textInput(provider, { "aria-label": "Provider declaration" });
   const placement = selectInput(start.on || "local", HOST_MACHINES, { required: true, "aria-label": "Machine" },
     { staleLabel: machineLabel });

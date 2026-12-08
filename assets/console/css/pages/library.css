@@ -54,15 +54,21 @@
 
 /* ── models list and editor ── */
 
-.model-id {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.model-secondary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text-3);
   font-size: 11.5px;
 }
-.compact-aside:has(> .model-meta) { max-width: none; }
-.model-meta { display: flex; align-items: center; gap: 6px; font-size: 11.5px; }
+.model-id {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-meta { display: flex; flex: none; align-items: center; gap: 6px; white-space: nowrap; }
 .cost-tier { flex: none; color: var(--text-2); letter-spacing: -0.5px; }
 .cost-off { color: rgba(238, 240, 245, 0.3); }
 .model-editor .editor-name { font-family: var(--font-ui); }

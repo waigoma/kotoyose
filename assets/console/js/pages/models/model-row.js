@@ -25,11 +25,12 @@ export function modelRow(model) {
   const effortTitle = `Efforts: ${efforts.map((step) => `${effortLabel(step)}${step === model.effort ? " (default)" : ""}`).join(", ")}`;
   return {
     title: modelLabel(model),
-    secondary: el("span", { class: "mono model-id" }, model.model ?? model.model_ref),
-    aside: efforts.length || tier ? el("span", { class: "model-meta mono" },
-      efforts.length ? el("span", { class: "effort-range", title: effortTitle }, effortRange(efforts)) : null,
-      tier ? el("span", { class: "cost-tier", title: cost },
-        el("span", { "aria-hidden": "true" }, "$".repeat(tier), el("span", { class: "cost-off" }, "$".repeat(COST_TIERS - tier))),
-        el("span", { class: "sr-only" }, cost)) : null) : null,
+    secondary: el("span", { class: "model-secondary" },
+      el("span", { class: "mono model-id" }, model.model ?? model.model_ref),
+      efforts.length || tier ? el("span", { class: "model-meta mono" },
+        efforts.length ? el("span", { class: "effort-range", title: effortTitle }, effortRange(efforts)) : null,
+        tier ? el("span", { class: "cost-tier", title: cost },
+          el("span", { "aria-hidden": "true" }, "$".repeat(tier), el("span", { class: "cost-off" }, "$".repeat(COST_TIERS - tier))),
+          el("span", { class: "sr-only" }, cost)) : null) : null),
   };
 }

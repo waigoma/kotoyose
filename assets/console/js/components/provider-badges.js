@@ -57,11 +57,6 @@ export async function loadChildConnectionBadges(config) {
   }
 }
 
-export function aliasDriver(config, alias) {
-  const driver = config.connections?.[alias?.connection]?.driver;
-  return { claude: "claude.agent-sdk", codex: "codex.app-server", acp: "cli.acp", openai: "openai" }[driver] || driver || null;
-}
-
 export function aliasChildBadge(config, preset, childBadges) {
   return childBadges.get(preset?.connection);
 }

@@ -274,6 +274,18 @@ test("redirects legacy hashes and opens connection forms inline", async () => {
   assert.equal(classes("peek-backdrop", "div", document.body).length, 0);
 });
 
+test("connection deep links redirect from wrong and alias provider routes to the editor", async () => {
+  rows = moreConnections;
+  const canonical = "#/providers/claude/connection/claude-sub";
+  for (const provider of ["codex", "anthropic"]) {
+    await show(`#/providers/${provider}/connection/claude-sub`);
+    assert.equal(location.hash, canonical);
+    await show(location.hash);
+    assert.equal(location.hash, canonical);
+    assert.equal(control("input", "Provider declaration").value, "claude");
+  }
+});
+
 test("existing login and cancel work in the connection pane", async () => {
   rows = moreConnections;
   const requests = [];
@@ -326,13 +338,54 @@ const change = async (node, value) => {
   node.value = value;
   await node.fire("change", new Event("change", { bubbles: true }));
 };
-const submit = async () => {
-  const save = button("Save", detail());
+const submit = async (label = "Save") => {
+  const save = button(label, detail());
   assert.equal(save.disabled, false);
   const form = detail().all("form").find((node) => node.getAttribute("id") === save.getAttribute("form"));
   assert.ok(form);
   await form.fire("submit", { preventDefault() {} });
 };
+
+test("saving a changed provider or driver redirects to the updated connection editor", async () => {
+  const hash = "#/providers/claude/connection/claude-key";
+  const connection = moreConnections.find(({ id }) => id === "claude-key");
+  const changes = [
+    { tag: "input", label: "Provider declaration", field: "provider", value: "codex", owner: "codex" },
+    { tag: "select", label: "Driver", field: "driver", value: "openai", owner: "openai_compat" },
+  ];
+  for (const { tag, label, field, value, owner } of changes) {
+    rows = moreConnections;
+    const writes = [];
+    api.putConnection = async (id, body) => {
+      writes.push([id, body[field]]);
+      rows = rows.map((row) => row.id === id ? { ...connection, ...body } : row);
+    };
+    await show(hash, { refresh: () => show(location.hash) });
+    await change(control(tag, label), value);
+    await submit();
+    assert.deepEqual(writes, [[connection.id, value]]);
+    assert.equal(location.hash, `#/providers/${owner}/connection/${connection.id}`);
+    await show(location.hash);
+    assert.equal(control(tag, label).value, value);
+  }
+});
+
+test("creating a connection in the OpenAI-compatible API pane stores the OpenAI provider", async () => {
+  rows = moreConnections;
+  api.secrets = async () => ({ secrets: [{ name: "http-key", set: true }] });
+  const writes = [];
+  api.putConnection = async (...args) => writes.push(args);
+  await show("#/providers/openai_compat/connection/new");
+  assert.equal(control("input", "Provider declaration").value, "openai");
+  assert.equal(control("select", "Authentication").value, "api_key");
+  await submit("Create");
+  assert.deepEqual(writes, [["openai-apikey", {
+    driver: "openai", provider: "openai", on: "local",
+    auth: { kind: "api_key", secret: "http-key", base_url: null },
+    data_policy: "no_training", show_quota: true,
+  }]]);
+  assert.equal(location.hash, "#/providers/openai_compat/connection/openai-apikey");
+});
 
 test("the inline API key editor selects shared Secrets or an environment variable", async () => {
   rows = moreConnections;
