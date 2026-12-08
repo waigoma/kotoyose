@@ -731,16 +731,18 @@ test("opening the MCP page checks again only the servers whose cached result is 
   assert.match(rowOf(main, "remote").textContent, /4 tools/);
   await mount(renderMcps, mcpConfig, []);
   await flush();
+  assert.equal(calls.length, 1, "a server checked automatically a moment ago is not checked again on the next render");
   api.mcpStatus = async () => statusPayload({ remote: { state: "connected", tool_count: 4, checked_at: new Date().toISOString() }, local: { state: "connected", tool_count: 1, checked_at: new Date().toISOString() } });
   await mount(renderMcps, mcpConfig, []);
   await flush();
-  assert.equal(calls.length, 2, "a fresh cache is shown without checking again");
+  assert.equal(calls.length, 1, "a fresh cache is shown without checking again");
 
   api.mcpStatus = async () => { throw new Error("offline"); };
   await mount(renderMcps, mcpConfig, []);
   await flush();
-  assert.equal(calls.length, 2, "a failed load checks nothing");
+  assert.equal(calls.length, 1, "a failed load checks nothing");
 
+  resetMcpStatusStore();
   const { ApiError } = await load("core/api.js");
   api.mcpStatus = async () => statusPayload({ remote: { state: "unreachable", checked_at: old } });
   api.refreshMcpStatus = async () => { throw new ApiError(404, "entry not found"); };
@@ -748,6 +750,10 @@ test("opening the MCP page checks again only the servers whose cached result is 
   await flush();
   assert.match(gone.textContent, /no longer configured/);
   assert.ok(buttons(gone).some((node) => node.textContent === "Check all"), "a 404 from a re-check keeps the status controls");
+  api.mcpStatus = async () => statusPayload({ remote: { state: "unreachable", checked_at: new Date().toISOString() } });
+  const later = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  assert.doesNotMatch(later.textContent, /no longer configured/, "a successful load clears the old failure");
 });
 
 test("a 404 from the status endpoint hides the status controls", async () => {

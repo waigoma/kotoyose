@@ -16,7 +16,7 @@ import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
 import { createMcpDraftsSlot, installedFromSection, loadSourcesData } from "../sources/badges.js";
 import { sourceLabel, sourceTooltip } from "../sources/model.js";
-import { compactStatusAside, compactStatusDot, beginPage, checkAllSlot, headerStatusSlot, lastCheckedSlot, loadStatus, refreshStatus, statusOf } from "./status.js";
+import { compactStatusAside, compactStatusDot, beginPage, checkAllSlot, headerStatusSlot, isCheckingServer, lastCheckedSlot, loadStatus, refreshStatus, statusOf } from "./status.js";
 
 /** Hash for an MCP editor. */
 export const mcpHash = (name) => entityHash("mcps", name);
@@ -384,12 +384,13 @@ function editor({ main, context, name, isNew, server, secrets, tags, getSourcesD
     }
   }
   const check = checkSection(runDraftCheck, resultSlot);
+  const busy = () => checking || Boolean(name && isCheckingServer(name));
   const tools = toolsCard({
-    name, getStatus: () => checking ? { state: "checking" } : getStatus(),
+    name, getStatus: () => busy() ? { state: "checking" } : getStatus(),
     onCheck: runDraftCheck,
   });
   const headerStatus = headerStatusSlot({
-    getStatus, isChecking: () => checking, onCheck: runDraftCheck, onRedraw: tools.redraw,
+    getStatus, isChecking: busy, onCheck: runDraftCheck, onRedraw: tools.redraw,
   });
   const secretDetails = isNew ? null : el("details", { class: "sub-section" },
     el("summary", { class: "sub-title" }, "Secrets"),
