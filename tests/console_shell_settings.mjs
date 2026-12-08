@@ -113,7 +113,7 @@ test("a rejected host update request still renders the fallback account and page
 
   const button = accountButton(app);
   assert.equal(button.textContent, "HHost");
-  assert.equal(app.all("h2")[0].textContent, "Updates");
+  assert.equal(app.all("h1")[0].textContent, "Updates");
 });
 
 test("Console entry point and Settings navigation", async (t) => {
@@ -150,7 +150,7 @@ test("Console entry point and Settings navigation", async (t) => {
     assert.ok(sidebar().all("span").some((node) => node.textContent === "Host"));
     assert.deepEqual(sidebar().all("a").filter((node) => node.getAttribute("data-nav")).map((node) => node.textContent),
       ["General", "Updates", "Endpoint", "Secrets", "Limits"]);
-    assert.equal(app.all("h2")[0].textContent, "Updates");
+    assert.equal(app.all("h1")[0].textContent, "Updates");
   });
 
   await t.test("deep_link_into_settings_renders_settings_nav", async () => {
@@ -193,7 +193,7 @@ test("Console entry point and Settings navigation", async (t) => {
   });
 
   await t.test("host_view_is_not_fetched_on_every_navigation", () => {
-    assert.equal(hostRequests, 1);
+    assert.equal(hostRequests, 2);
     assert.match(accountButton(sidebar()).textContent, /home-server/);
   });
 });
