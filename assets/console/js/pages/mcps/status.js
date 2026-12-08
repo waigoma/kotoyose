@@ -34,6 +34,7 @@ const store = {
 export function resetMcpStatusStore() {
   Object.assign(store, { supported: null, checkedAt: null, items: {}, allBusy: false, failure: null, names: [], slots: [] });
   store.busy = new Set();
+  autoTried.clear();
 }
 
 /** Start a page render: the server names it lists, and no slots yet. */
@@ -43,6 +44,13 @@ export function beginPage(names) {
 }
 
 const isBusy = (name) => store.allBusy || store.busy.has(name);
+
+/** Whether `name` is being checked right now (by Check all, the page's auto-check or its own ↻). */
+export const isCheckingServer = (name) => store.supported === true && isBusy(name);
+
+// When each server was last checked automatically, across page renders: a check that fails leaves the server
+// stale, and without this every list click (which re-renders the page) would start it again.
+const autoTried = new Map();
 const anyBusy = () => store.allBusy || store.busy.size > 0;
 
 function notify() {
@@ -99,6 +107,7 @@ export async function loadStatus() {
   try {
     apply(await api.mcpStatus(), { replace: true });
     store.supported = true;
+    store.failure = null;
     loaded = true;
   } catch (error) {
     if (error?.status === 404) {
@@ -111,7 +120,10 @@ export async function loadStatus() {
   }
   notify();
   if (!loaded || store.allBusy) return;
-  const stale = staleNames(store.names, store.items, Date.now()).filter((name) => !isBusy(name));
+  const now = Date.now();
+  const stale = staleNames(store.names, store.items, now)
+    .filter((name) => !isBusy(name) && !(now - (autoTried.get(name) ?? -Infinity) < AUTO_CHECK_AFTER_MS));
+  for (const name of stale) autoTried.set(name, now);
   if (stale.length) void refreshStatus(stale);
 }
 
@@ -124,7 +136,11 @@ export async function refreshStatus(names = null) {
   try {
     apply(await api.refreshMcpStatus(names), { replace: !names });
   } catch (error) {
-    store.failure = error?.status === 404 ? "This server is no longer configured; reload the page." : error?.message || "Check failed.";
+    if (error?.status === 404 && !names) store.supported = false; // an older backend without the endpoint
+    else if (error?.status === 404) {
+      store.failure = names.length === 1 ? "This server is no longer configured; reload the page."
+        : "A server is no longer configured; reload the page.";
+    } else store.failure = error?.message || "Check failed.";
   } finally {
     if (names) for (const name of names) store.busy.delete(name); else store.allBusy = false;
     notify();
