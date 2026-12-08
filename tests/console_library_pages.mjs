@@ -740,6 +740,14 @@ test("opening the MCP page checks again only the servers whose cached result is 
   await mount(renderMcps, mcpConfig, []);
   await flush();
   assert.equal(calls.length, 2, "a failed load checks nothing");
+
+  const { ApiError } = await load("core/api.js");
+  api.mcpStatus = async () => statusPayload({ remote: { state: "unreachable", checked_at: old } });
+  api.refreshMcpStatus = async () => { throw new ApiError(404, "entry not found"); };
+  const gone = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  assert.match(gone.textContent, /no longer configured/);
+  assert.ok(buttons(gone).some((node) => node.textContent === "Check all"), "a 404 from a re-check keeps the status controls");
 });
 
 test("a 404 from the status endpoint hides the status controls", async () => {

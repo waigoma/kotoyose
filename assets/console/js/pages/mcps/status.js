@@ -124,8 +124,7 @@ export async function refreshStatus(names = null) {
   try {
     apply(await api.refreshMcpStatus(names), { replace: !names });
   } catch (error) {
-    if (error?.status === 404) store.supported = false;
-    else store.failure = error?.message || "Check failed.";
+    store.failure = error?.status === 404 ? "This server is no longer configured; reload the page." : error?.message || "Check failed.";
   } finally {
     if (names) for (const name of names) store.busy.delete(name); else store.allBusy = false;
     notify();

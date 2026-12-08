@@ -1381,8 +1381,9 @@ p.card-body.muted {
   gap: 8px;
 }
 /* Empty slots (no source line, no error yet) take no gap. */
-.editor-identity > div:empty,
-.form > .error:empty { display: none; }
+.editor-identity > div:empty { display: none; }
+/* An empty error line stays in the accessibility tree (it is a live region) but takes no room. */
+.form > .error:empty { margin-block: 0 -16px; min-height: 0; }
 .editor-name-row {
   display: flex;
   flex-wrap: wrap;
@@ -1390,6 +1391,8 @@ p.card-body.muted {
   gap: 6px 12px;
   min-width: 0;
 }
+.editor-name-row > :first-child { flex: 1 1 240px; min-width: 0; }
+.editor-name-row > :not(:first-child) { flex: none; }
 .editor-identity > .input {
   background: transparent;
   border-color: transparent;
@@ -1474,6 +1477,7 @@ p.card-body.muted {
   overflow-wrap: anywhere;
 }
 .tag-chip .btn {
+  justify-content: center;
   width: 16px;
   height: 16px;
   padding: 0;
@@ -1558,8 +1562,8 @@ p.card-body.muted {
 /* ── quiet controls ─────────────────────────────────
    Buttons stay smaller and lighter than the content: the page's create action is an outline, Save is plain
    until there is something to save, and icon actions (⋯, ×, ↑↓, +, ↻) have no frame until hovered. */
-.page-head .btn,
-.page-head a.btn { height: 28px; padding: 0 12px; font-size: 13px; }
+.page-head .btn:not(.btn-sm),
+.page-head a.btn:not(.btn-sm) { height: 28px; padding: 0 12px; font-size: 13px; }
 .page-head .btn-primary,
 .page-head a.btn-primary { background: transparent; color: var(--accent); border-color: rgba(63, 185, 166, 0.45); font-weight: 500; }
 .page-head .btn-primary:hover,
@@ -1569,6 +1573,7 @@ p.card-body.muted {
 .editor-actions > .btn:not(.btn-primary),
 .settings-item-actions .btn,
 .btn-icon {
+  justify-content: center;
   width: 26px;
   height: 26px;
   padding: 0;
