@@ -2,6 +2,7 @@ import { text } from '../text.js';
 import { button, checkBox, element, field } from '../view.js';
 import { api, closed } from '../session.js';
 import { savedPolicy } from '../pages/workspace.js';
+import { clearLoginState } from './store.js';
 
 function operationPanel() {
   const panel = element('div', 'form component-operation');
@@ -306,7 +307,7 @@ function declarationSource(offer, draft) {
   return offer.install_source ? 'custom' : null;
 }
 
-export function renderDeclarationCard(offer, payload, previous, catalogProvider, { login, changeProviderPolicy, reloadDeclaration }) {
+export function renderDeclarationCard(offer, payload, previous, provider, { login, changeProviderPolicy, reloadDeclaration }) {
   const operation = previous?.operation ?? operationPanel();
   const card = element('article', 'card provider-card');
   const mark = element('span', 'provider-mark is-cli', (offer.display_name || offer.id || '?').slice(0, 1).toUpperCase());
@@ -357,15 +358,6 @@ export function renderDeclarationCard(offer, payload, previous, catalogProvider,
   info.append(element('h4', '', text.commandsHeading), commands);
   const actions = element('fieldset', 'actions');
   const cli = element('fieldset', 'form');
-  const policyAdapter = offer.policy_adapter || offer.id;
-  const provider = {
-    id: offer.is_native ? offer.profile_id : offer.id,
-    driver: policyAdapter,
-    provider: offer.quota_provider,
-    aliases: offer.is_native ? catalogProvider?.aliases : [],
-    login: offer.is_native ? catalogProvider?.login : undefined,
-    local_login: Boolean(offer.installed && (offer.is_native || offer.local_login)),
-  };
   const source = declarationSource(offer, previous?.customPathDraft);
   const entry = Object.assign(previous ?? {}, {
     provider, offer, operation, actions, primary, cli, details, confirming, source, declaration: true,
@@ -403,7 +395,7 @@ export function renderDeclarationCard(offer, payload, previous, catalogProvider,
   if (offer.status === 'approved') {
     actions.append(button(text.revoke, () => entry.run(async () => {
       const view = await api(endpoint, undefined, 'DELETE');
-      login.loginStates.delete(provider.id);
+      clearLoginState(provider.id);
       return view;
     }, text.declarationRevoked)));
     if (offersWrite && offer.approved_capability === 'read') actions.append(approve(text.approveWrite, 'write'));

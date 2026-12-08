@@ -5,6 +5,7 @@ import { activePage } from '../nav.js';
 import { refreshStatus } from '../status.js';
 import { confirmInterruption } from './connection.js';
 import { isPolicyDirty } from './workspace.js';
+import { renderOverviewUpdate } from './overview.js';
 
 let settingsRevision;
 let idleBusy = false;
@@ -15,6 +16,7 @@ let appUpdateStream;
 let appUpdateSupported;
 let appUpdateWork = 0;
 let appRestartNeeded = false;
+let appActionPending = false;
 
 function restartAvailable() {
   return appRestartNeeded || appUpdateView?.phase === 'deferred';
@@ -60,6 +62,7 @@ function renderUpdate(update) {
   const restart = byId('menu-restart-update');
   if (!restartAvailable() && document.activeElement === restart) byId('account-button').focus();
   restart.hidden = !restartAvailable();
+  renderOverviewUpdate(update, appUpdateWork, appRestartNeeded);
   if (newHandoff) void api('update', { action: 'acknowledge' }).catch(() => {});
 }
 
@@ -89,7 +92,7 @@ export function renderHandoff() {
 }
 
 export function renderAppUpdate(update, canUpdate, work, restartNeeded) {
-  appRestartNeeded = restartNeeded;
+  appRestartNeeded = restartNeeded && update?.phase !== 'deferred';
   appUpdateSupported = canUpdate;
   appUpdateWork = work;
   if (appUpdateStream || (isExpectedShutdown() && !update?.error)) {
@@ -188,6 +191,8 @@ byId('update-interrupt').onclick = (event) => operate('update-message', event.cu
 });
 
 function appAction(restart, button) {
+  if (closed || appActionPending) return;
+  appActionPending = true;
   return operate('action-message', button, async () => {
     if (isPolicyDirty() && !await confirmAction(text.discardPolicyBeforeExit)) return;
     const link = await refreshStatus();
@@ -199,8 +204,10 @@ function appAction(restart, button) {
     message('action-message', result.message);
     if (appliesUpdate) watchUpdate();
     else closeSession();
-  });
+  }).finally(() => { appActionPending = false; });
 }
 
-byId('menu-restart-update').onclick = (event) => appAction(true, event.currentTarget);
+export const restartToUpdate = (button) => appAction(true, button);
+
+byId('menu-restart-update').onclick = (event) => restartToUpdate(event.currentTarget);
 byId('menu-stop').onclick = (event) => appAction(false, event.currentTarget);

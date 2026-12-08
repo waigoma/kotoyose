@@ -27,8 +27,14 @@ try {
     const navigate = (name) => page.locator(`button[data-page="${name}"]`).click();
 
     await page.goto(`${url}/#smoke`);
-    await page.getByRole("heading", { name: "Connected · smoke-host", exact: true }).waitFor();
-    assert.match(await page.locator("#versions").textContent(), /Child smoke/);
+    await page.getByRole("heading", { name: "Claude — login expired", exact: true }).waitFor();
+    assert.equal(await page.locator("#versions").textContent(), "Child vsmoke · Host v2.4.0");
+    assert.equal(await page.locator("#provider-attention-count").textContent(), "1");
+    await page.locator("#overview-attention").getByRole("button", { name: "Log in", exact: true }).click();
+    const selectedProvider = page.locator('#component-rows article[aria-current="true"]');
+    await selectedProvider.getByRole("heading", { name: "Claude" }).waitFor();
+    assert.ok(await selectedProvider.evaluate((row) => document.activeElement === row));
+    await navigate("overview");
 
     const account = page.locator("#account-button");
     const accountBox = await account.boundingBox();
@@ -69,11 +75,14 @@ try {
 
     await page.locator("#settings-back").click();
     await dialog.getByRole("button", { name: "Confirm", exact: true }).click();
+    await page.getByRole("button", { name: "Check all", exact: true }).click();
+    await page.locator("#overview-provider-rows").getByText("Logged in", { exact: true }).waitFor();
+    assert.equal(await page.locator("#provider-attention-count").isVisible(), false);
     await navigate("providers");
     await page.locator("#providers #component-rows").getByText("Logged in", { exact: true }).waitFor();
 
     assert.deepEqual(errors, [], "Browser errors");
-    console.log("PASS  Child pages, unsaved policy confirmation and Cancel, no browser errors");
+    console.log("PASS  Child Overview, provider selection and refresh, Settings and policy confirmation, no browser errors");
   } catch (error) {
     if (errors.length) console.error("Browser errors:", errors);
     throw error;

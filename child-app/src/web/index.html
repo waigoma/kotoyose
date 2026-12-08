@@ -86,20 +86,28 @@
           <h1 class="page-title" data-text="overview"></h1>
           <button type="button" class="btn btn-sm" id="refresh-status" hidden data-text="refresh"></button>
         </header>
-        <article id="connection-card" class="card card-body form" hidden>
-          <div class="status-row">
-            <div class="provider-heading">
-              <span class="provider-mark" aria-hidden="true"><span id="details-dot" class="dot"></span></span>
-              <div class="provider-title">
-                <h2 id="connection-summary" class="card-title"></h2>
-                <p id="versions" class="row-sub"></p>
-              </div>
+        <section id="overview-attention" class="overview-section" aria-labelledby="attention-title" hidden>
+          <h2 id="attention-title" class="overview-heading" data-text="needsAttention"></h2>
+          <div id="overview-login-problems" class="overview-section"></div>
+          <article id="overview-update" class="card overview-attention-card" hidden>
+            <span class="dot positive" aria-hidden="true"></span>
+            <div>
+              <h3 id="overview-update-title" class="card-title"></h3>
+              <p id="overview-update-detail" class="hint"></p>
             </div>
-          </div>
-          <div class="row-status">
-            <span id="runner"></span>
-            <span id="memory" class="mono" hidden></span>
-          </div>
+            <button type="button" class="btn btn-sm btn-primary" id="overview-restart" data-text="restartToUpdate"></button>
+          </article>
+          <article id="overview-enrollment" class="card overview-attention-card" hidden>
+            <span class="dot warning" aria-hidden="true"></span>
+            <div>
+              <h3 id="overview-enrollment-title" class="card-title"></h3>
+              <p class="hint" data-text="overviewEnrollDetail"></p>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" id="overview-connection" data-text="connection"></button>
+          </article>
+        </section>
+        <article id="connection-card" class="card card-body form" hidden>
+          <h2 id="connection-summary" class="card-title"></h2>
           <p id="last-error" class="exception" hidden></p>
           <div id="applying-policy" hidden></div>
         </article>
@@ -119,6 +127,21 @@
             <p id="enroll-message" role="status"></p>
           </form>
         </section>
+        <section class="overview-section" aria-labelledby="overview-providers-title">
+          <header class="status-row">
+            <h2 id="overview-providers-title" class="overview-heading" data-text="providers"></h2>
+            <button type="button" class="btn btn-sm" id="overview-check-all" data-text="checkAll" disabled></button>
+          </header>
+          <ul id="overview-provider-rows" class="overview-provider-list"></ul>
+          <p id="overview-provider-empty" class="hint" hidden data-text="noProviders"></p>
+          <p id="overview-provider-message" role="status"></p>
+        </section>
+        <dl id="overview-facts" class="overview-facts" hidden>
+          <dt data-text="runner"></dt>
+          <dd class="row-status"><span id="runner"></span><span id="memory" class="mono" hidden></span></dd>
+          <dt data-text="versions"></dt>
+          <dd id="versions"></dd>
+        </dl>
         <p id="status-message" role="status" data-text="loading"></p>
       </section>
 

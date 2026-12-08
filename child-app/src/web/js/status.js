@@ -3,7 +3,8 @@ import { byId, message, show } from './view.js';
 import { api, closed, hasSession, operate } from './session.js';
 import { activePage, selectPage } from './nav.js';
 import { renderAppUpdate } from './pages/settings.js';
-import { dot, statusChip } from './console/components/badge.js';
+import { renderOverviewStatus } from './pages/overview.js';
+import { dot } from './console/components/badge.js';
 import { errorState, notice } from './console/components/states.js';
 
 let enrollmentNeeded;
@@ -39,7 +40,7 @@ function renderStatus({ link, enrolled, name, version, runner_bytes: bytes, upda
   const accountStatus = link.host && state === text.connected ? text.connectedTo(link.host) : state;
   message('connection-state', accountStatus);
   byId('connection-state').setAttribute('title', accountStatus);
-  byId('connection-dot').className = byId('details-dot').className = dot(tone).className.trim();
+  byId('connection-dot').className = dot(tone).className.trim();
 
   const form = byId('enroll-form');
   const enrollment = byId(needsEnrollment ? 'connection-enrollment' : 'settings-enrollment');
@@ -47,7 +48,7 @@ function renderStatus({ link, enrolled, name, version, runner_bytes: bytes, upda
   byId('connection-enrollment').hidden = !needsEnrollment;
   byId('re-enroll').hidden = !enrolled || needsEnrollment;
   message('enroll-submit', enrolled ? text.enrollAgain : text.enroll);
-  byId('connection-card').hidden = !enrolled;
+  byId('connection-card').hidden = !(link.applying_policy || (!needsEnrollment && link.error));
   byId('refresh-status').hidden = needsEnrollment;
 
   byId('settings-connection-card').hidden = !enrolled;
@@ -55,7 +56,7 @@ function renderStatus({ link, enrolled, name, version, runner_bytes: bytes, upda
   const summary = text.connectionSummary(state, link.host);
   const versions = text.versionLine(version, link.host_version);
   for (const id of ['connection-summary', 'settings-connection-summary']) message(id, summary);
-  for (const id of ['versions', 'settings-versions']) message(id, versions);
+  message('settings-versions', versions);
   show('last-error', needsEnrollment ? null : link.error);
   show('settings-connection-error', link.error);
   const applying = byId('applying-policy');
@@ -68,15 +69,12 @@ function renderStatus({ link, enrolled, name, version, runner_bytes: bytes, upda
   if (reason.textContent !== (link.error ?? '')) {
     reason.replaceChildren(...(link.error ? [errorState(link.error)] : []));
   }
-  const runnerLabel = link.runner ? text.running : text.idle;
-  const runner = byId('runner');
-  if (runner.textContent !== runnerLabel) {
-    runner.replaceChildren(statusChip({ tone: link.runner ? 'positive' : '', label: runnerLabel }));
-  }
-  show('memory', link.runner ? (bytes == null ? text.noMemory : text.memoryMiB(bytes)) : null);
+  renderOverviewStatus({ link, version, bytes, needsEnrollment });
   const updateInProgress = renderAppUpdate(update, can_update, link.work, restart_needed);
   const navigate = !updateInProgress && needsEnrollment && enrollmentNeeded === false;
+  const newlyEnrolled = !needsEnrollment && enrollmentNeeded === true;
   enrollmentNeeded = needsEnrollment;
+  if (newlyEnrolled) document.dispatchEvent(new Event('child-enrolled'));
   if (navigate) {
     selectPage('overview');
   }

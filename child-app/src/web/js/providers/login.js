@@ -1,9 +1,9 @@
 import { text } from '../text.js';
 import { button, element, field, message } from '../view.js';
 import { api, closed, operate } from '../session.js';
+import { checkProviderLogin, loginStates, observeProviders, setLoginState } from './store.js';
 
 export function createLoginControls(cards, isLoading) {
-  const loginStates = new Map();
   const startingLogins = new Set();
   const cancellingLogins = new Set();
   const pollingLogins = new Set();
@@ -108,16 +108,16 @@ export function createLoginControls(cards, isLoading) {
     return form;
   }
 
-  function setLogin(provider, view) {
-    if (JSON.stringify(loginStates.get(provider)) === JSON.stringify(view)) return;
-    loginStates.set(provider, view);
+  observeProviders((change, provider) => {
+    if (change !== 'login') return;
     for (const card of cards()) {
       if (card.provider.id !== provider || !card.login) continue;
       renderLogin(card);
       card.refreshPrimary?.();
     }
     updateControls();
-  }
+    if (loginStates.get(provider)?.state === 'running') watchLogin(provider);
+  });
 
   async function watchLogin(provider) {
     if (pollingLogins.has(provider)) return;
@@ -131,16 +131,16 @@ export function createLoginControls(cards, isLoading) {
         const view = await api(`login/${provider}`);
         if (loginStates.get(provider) === previous && !cancellingLogins.has(provider)) {
           succeeded = view.state === 'succeeded';
-          setLogin(provider, succeeded ? { state: 'checking' } : view);
+          setLoginState(provider, succeeded ? { state: 'checking' } : view);
         }
       }
     } catch (error) {
-      setLogin(provider, { state: 'failed' });
+      setLoginState(provider, { state: 'failed' });
       message('components-message', error.message, true);
     } finally {
       pollingLogins.delete(provider);
     }
-    if (succeeded) await checkLogin(provider, () => !closed);
+    if (succeeded) await checkProviderLogin(provider);
   }
 
   function startLogin(provider) {
@@ -149,10 +149,9 @@ export function createLoginControls(cards, isLoading) {
     updateControls();
     operate('components-message', null, async () => {
       try {
-        setLogin(provider, await api(`login/${provider}`, {}));
-        watchLogin(provider);
+        setLoginState(provider, await api(`login/${provider}`, {}));
       } catch (error) {
-        setLogin(provider, { state: 'failed' });
+        setLoginState(provider, { state: 'failed' });
         throw error;
       } finally {
         startingLogins.delete(provider);
@@ -167,7 +166,7 @@ export function createLoginControls(cards, isLoading) {
     updateControls();
     operate('components-message', null, async () => {
       try {
-        setLogin(provider, await api(`login/${provider}`, undefined, 'DELETE'));
+        setLoginState(provider, await api(`login/${provider}`, undefined, 'DELETE'));
       } finally {
         cancellingLogins.delete(provider);
         updateControls();
@@ -175,20 +174,5 @@ export function createLoginControls(cards, isLoading) {
     });
   }
 
-  async function checkLogin(provider, isCurrent) {
-    if (pollingLogins.has(provider) || startingLogins.has(provider)) return;
-    setLogin(provider, { state: 'checking' });
-    try {
-      const view = await api(`login/status/${provider}`, {});
-      if (!isCurrent()) return;
-      setLogin(provider, view);
-      if (view.state === 'running') watchLogin(provider);
-    } catch (error) {
-      if (!isCurrent()) return;
-      setLogin(provider, { state: 'failed' });
-      message('components-message', error.message, true);
-    }
-  }
-
-  return { loginStates, renderLogin, startLogin, checkLogin, setLogin, updateControls };
+  return { loginStates, renderLogin, startLogin, updateControls };
 }
