@@ -113,28 +113,36 @@ pub async fn download_verified(
 
     let (output, file) = Destination::create(destination)?;
     let mut file = tokio::fs::File::from_std(file);
-    let mut hash = Sha256::new();
-    let mut bytes = 0;
-    while let Some(chunk) = http.stream_chunk(&mut response).await? {
-        let length = chunk.len() as u64;
-        if length > max_bytes - bytes {
-            return Err(too_large());
+    let transfer = async {
+        let mut hash = Sha256::new();
+        let mut bytes = 0;
+        while let Some(chunk) = http.stream_chunk(&mut response).await? {
+            let length = chunk.len() as u64;
+            if length > max_bytes - bytes {
+                return Err(too_large());
+            }
+            file.write_all(&chunk).await.map_err(destination_error)?;
+            hash.update(&chunk);
+            bytes += length;
+            progress(bytes, total);
         }
-        file.write_all(&chunk).await.map_err(destination_error)?;
-        hash.update(&chunk);
-        bytes += length;
-        progress(bytes, total);
+        if hex::encode(hash.finalize()).as_bytes() != expected {
+            return Err(SourceError::Integrity);
+        }
+        Ok(())
     }
-    if hex::encode(hash.finalize()).as_bytes() != expected {
-        return Err(SourceError::Integrity);
-    }
-    file.flush().await.map_err(destination_error)?;
+    .await;
+    // 保留中の書き込みを待ち、Windows でも削除前にハンドルを閉じる。
+    let flush = file.flush().await.map_err(destination_error);
     drop(file);
+    transfer?;
+    flush?;
     output.keep();
     Ok(())
 }
 
 /// 指定した相対パスに完全一致する通常ファイルを、新規ファイルに展開して同期する。
+/// パスの正規化は行わず、先頭の `./` も許可しない。
 /// Unix では実行用に 0755 を設定する。失敗時は作成したファイルを削除する。
 pub fn extract_file(
     tar_gz: &Path,

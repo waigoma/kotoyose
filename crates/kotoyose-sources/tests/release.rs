@@ -1,6 +1,11 @@
 mod support;
 
-use axum::{Json, Router, response::Redirect, routing::get};
+use axum::{
+    Json, Router,
+    body::{Body, Bytes},
+    response::Redirect,
+    routing::{MethodRouter, get},
+};
 use kotoyose_sources::{
     error::SourceError,
     http::SourceHttp,
@@ -76,13 +81,32 @@ async fn download(
     progress: impl Fn(u64, Option<u64>) + Send,
 ) -> Result<(), SourceError> {
     let size = archive.len() as u64;
+    download_from(
+        get(move || async move { archive }),
+        size,
+        checksum,
+        destination,
+        cap,
+        progress,
+    )
+    .await
+}
+
+async fn download_from(
+    archive_route: MethodRouter,
+    size: u64,
+    checksum: String,
+    destination: &std::path::Path,
+    cap: u64,
+    progress: impl Fn(u64, Option<u64>) + Send,
+) -> Result<(), SourceError> {
     let upstream = FakeUpstream::start(
         Router::new()
             .route(
                 "/releases/start",
                 get(|| async { Redirect::temporary("/releases/archive") }),
             )
-            .route("/releases/archive", get(move || async move { archive }))
+            .route("/releases/archive", archive_route)
             .route("/releases/checksum", get(move || async move { checksum })),
     )
     .await;
@@ -177,6 +201,49 @@ async fn download_verified_rejects_oversize() {
         download(archive, checksum, &dest, 1, |_, _| {}).await,
         Err(SourceError::TooLarge(_))
     ));
+    assert!(!dest.exists());
+}
+
+#[tokio::test]
+async fn download_verified_rejects_chunked_oversize_and_removes_file() {
+    let dir = tempdir().unwrap();
+    let dest = dir.path().join(ARCHIVE);
+    let archive = get(|| async {
+        let chunks = [b"abc", b"def"]
+            .map(|chunk| Ok::<_, std::convert::Infallible>(Bytes::from_static(chunk)));
+        Body::from_stream(futures_util::stream::iter(chunks))
+    });
+    let progress = std::sync::Mutex::new(Vec::new());
+    let result = download_from(
+        archive,
+        6,
+        format!("{:x}", Sha256::digest(b"abcdef")),
+        &dest,
+        5,
+        |bytes, total| progress.lock().unwrap().push((bytes, total)),
+    )
+    .await;
+    assert!(matches!(result, Err(SourceError::TooLarge(_))));
+    assert_eq!(progress.into_inner().unwrap(), [(3, None)]);
+    assert!(!dest.exists());
+}
+
+#[tokio::test]
+async fn download_verified_rejects_redirect_to_disallowed_host() {
+    let dir = tempdir().unwrap();
+    let dest = dir.path().join(ARCHIVE);
+    let result = download_from(
+        get(|| async { Redirect::temporary("http://evil.test/x") }),
+        0,
+        "0".repeat(64),
+        &dest,
+        32,
+        |_, _| {},
+    )
+    .await;
+    assert!(
+        matches!(result, Err(SourceError::Unsafe(message)) if message == "host is not allowed: evil.test")
+    );
     assert!(!dest.exists());
 }
 
