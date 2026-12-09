@@ -22,6 +22,7 @@ const { renderMcps, checkResult, directKeys, movableKeys, mcpFields } = await lo
 const { resetMcpStatusStore, relativeTime, staleNames, AUTO_CHECK_AFTER_MS } = await load("pages/mcps/status.js");
 const { renderToolsets } = await load("pages/toolsets/index.js");
 const { renderAliases } = await load("pages/aliases/index.js");
+const { aliasForm } = await load("pages/aliases/form.js");
 
 const original = { ...api };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -1081,6 +1082,112 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
   assert.equal(document.activeElement, browse);
 });
 
+
+function mountAliasForm(value, options) {
+  const { sections, body } = aliasForm(value, options);
+  const form = el("form", {}, sections);
+  document.body.replaceChildren(form);
+  const [model, runsOn] = form.all("div").filter((node) => node.className === "inline-row");
+  return { body, model, runsOn };
+}
+
+const aliasCatalog = { models: [
+  { model_ref: "claude/claude-opus-5-5", model: "claude-opus-5-5", driver: "claude" },
+  { model_ref: "codex/gpt-6.2-sol", model: "gpt-6.2-sol", driver: "codex" },
+] };
+const aliasConnections = { connections: {
+  claude: { driver: "claude" }, another: { driver: "claude" }, codex: { driver: "codex" },
+} };
+const menuChoices = () => document.body.all("button").filter((node) => node.className === "btn search-option");
+const menuLabels = () => menuChoices().map((node) => node.all("span")[0].textContent);
+const pickOption = async (label) => {
+  const option = menuChoices().find((node) => node.all("span")[0].textContent === label);
+  assert.ok(option, `Missing picker option: ${label}`);
+  await option.fire("click");
+};
+
+test("Runs on child:<name> browses that child's home", async (t) => {
+  reset();
+  const childBrowse = t.mock.method(api, "childHomeFolders", async () => ({ path: "C:\\work", directories: [] }));
+  const hostBrowse = t.mock.method(api, "browse", async () => ({ current: "/work", directories: [] }));
+  const { body, runsOn } = mountAliasForm({ place: "child:win" }, { children: [{ name: "win" }] });
+  const browse = async (where) => {
+    await button("Browse…", runsOn).fire("click");
+    await flush();
+    const dialog = document.body.querySelector("dialog");
+    assert.ok(dialog.querySelector("header").textContent.includes(where));
+    await button("Cancel", dialog).fire("click");
+  };
+
+  await browse("on win (child)");
+  assert.deepEqual(childBrowse.mock.calls.map(({ arguments: args }) => args), [["win", null]]);
+  assert.equal(hostBrowse.mock.callCount(), 0);
+  await button("Place", runsOn).fire("click");
+  await pickOption("local");
+  await browse("on this machine");
+  assert.equal(hostBrowse.mock.callCount(), 1);
+  await button("Place", runsOn).fire("click");
+  await pickOption("child:win");
+  await browse("on win (child)");
+  assert.equal(childBrowse.mock.callCount(), 2);
+  assert.equal(hostBrowse.mock.callCount(), 1);
+  assert.equal(body().cwd, null, "Cancel leaves the working directory unchanged");
+});
+
+test("the model picker lists the connection driver's models", async () => {
+  const { body, model } = mountAliasForm({ connection: "claude" }, { config: aliasConnections, catalog: aliasCatalog });
+  assert.equal(button("Model", model).getAttribute("title"), "Other…");
+  await button("Model", model).fire("click");
+  assert.deepEqual(menuLabels(), ["Opus 5.5", "Other…"]);
+  await pickOption("Opus 5.5");
+  assert.equal(body().model, "claude-opus-5-5");
+  assert.equal(input("Model", model).hidden, true);
+  assert.equal(input("Model", model).getAttribute("required"), null);
+  await button("Connection", model).fire("click");
+  await pickOption("another");
+  assert.equal(body().model, "claude-opus-5-5");
+  assert.equal(button("Model", model).getAttribute("title"), "Opus 5.5");
+  await button("Connection", model).fire("click");
+  await pickOption("codex");
+  await button("Model", model).fire("click");
+  assert.deepEqual(menuLabels(), ["gpt-6.2-sol", "Other…"]);
+  await pickOption("gpt-6.2-sol");
+  assert.equal(body().model, "gpt-6.2-sol");
+  const saved = mountAliasForm({ connection: "claude", model: "claude-opus-5-5" }, {
+    config: aliasConnections, catalog: aliasCatalog,
+  });
+  assert.equal(button("Model", saved.model).getAttribute("title"), "Opus 5.5");
+});
+
+test("a saved model outside the catalog opens as Other… and saves unchanged", async () => {
+  const { body, model } = mountAliasForm({ connection: "claude", model: "my-model" }, {
+    config: aliasConnections, catalog: aliasCatalog,
+  });
+  assert.equal(button("Model", model).getAttribute("title"), "Other…");
+  const custom = input("Model", model);
+  assert.equal(custom.hidden, false);
+  assert.equal(custom.value, "my-model");
+  assert.equal(body().model, "my-model");
+  await type(custom, "  my-edited-model  ");
+  await button("Connection", model).fire("click");
+  await pickOption("codex");
+  assert.equal(button("Model", model).getAttribute("title"), "Other…");
+  assert.equal(custom.value, "  my-edited-model  ");
+  assert.equal(body().model, "my-edited-model");
+});
+
+test("no catalog model for the driver shows only the text input", async () => {
+  const { model } = mountAliasForm({ connection: "claude", model: "my-model" }, {
+    config: aliasConnections, catalog: { models: aliasCatalog.models.slice(0, 1) },
+  });
+  assert.equal(button("Model", model).hidden, false);
+  await button("Connection", model).fire("click");
+  await pickOption("codex");
+  assert.equal(model.all("button").some((node) => node.getAttribute("aria-label") === "Model" && !node.hidden), false);
+  const custom = input("Model", model);
+  assert.equal(custom.hidden, false);
+  assert.equal(custom.getAttribute("required"), "");
+});
 
 test("entityPage puts split extras after notices and before the panes", async () => {
   const { entityPage } = await load("components/entity-page.js");
