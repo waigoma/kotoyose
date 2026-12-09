@@ -61,7 +61,9 @@ function modelChip(option, catalog) {
 function flatModelControl(initial, connection, connections, models, onChange, preferFirst = false) {
   const custom = inputControl("Model", "", { nullable: false });
   const options = [];
-  const pick = pickerButton({ label: "Model", value: OTHER_MODEL.value, options, onChange });
+  // A new alias follows the first offered model until the user picks or types one.
+  let auto = preferFirst && !initial;
+  const pick = pickerButton({ label: "Model", value: OTHER_MODEL.value, options, onChange: (next) => { auto = false; onChange(next); } });
   const node = el("div", { class: "inline-row" }, connection.node, pick, custom.node);
   const isOther = () => pick.value === OTHER_MODEL.value;
   const update = (selected = isOther() ? null : pick.value) => {
@@ -69,6 +71,7 @@ function flatModelControl(initial, connection, connections, models, onChange, pr
     const offered = driver ? [...new Map(models.filter((model) => model.driver === driver)
       .map((model) => [model.model, { value: model.model, label: modelLabel(model) }])).values()] : [];
     options.splice(0, options.length, ...offered, OTHER_MODEL);
+    if (auto) selected = offered[0]?.value ?? null;
     const hasSelection = offered.some(({ value }) => value === selected);
     if (selected && !hasSelection) custom.input.value = selected;
     pick.setValue(hasSelection ? selected : OTHER_MODEL.value);
@@ -80,9 +83,8 @@ function flatModelControl(initial, connection, connections, models, onChange, pr
     if (visible) custom.input.setAttribute("required", "");
     else custom.input.removeAttribute("required");
   };
+  custom.input.addEventListener("input", () => { auto = false; });
   update(initial);
-  // A new alias starts on the first offered model rather than an empty Other… field.
-  if (preferFirst && !initial && options.length > 1) pick.setValue(options[0].value);
   return { node, read: () => isOther() ? custom.read() : pick.value, update, show };
 }
 

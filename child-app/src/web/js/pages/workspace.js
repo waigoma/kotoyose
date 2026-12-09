@@ -415,7 +415,7 @@ byId('mcp-search').addEventListener('input', (event) => {
 byId('mcp-search').addEventListener('change', (event) => event.stopPropagation());
 // Enter in the search is an implicit submit of #policy-form; filtering must not save the policy.
 byId('mcp-search').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter') event.preventDefault();
+  if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
 });
 byId('add-mcp').onclick = () => {
   byId('mcp-search').value = '';

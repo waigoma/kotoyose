@@ -4,7 +4,7 @@ import { folderBrowser } from "./folder-browser.js";
 import { folderDialogButton } from "./folder-dialog.js";
 
 const browseServer = (path) => api.browse(path);
-const recoverServer = { label: "Go to home directory", path: "~" };
+const recoverServer = { label: "Go to home folder", path: "~" };
 
 /**
  * Wrap a path input with a Browse button. The explicit initialPath overrides the typed value.

@@ -1190,6 +1190,20 @@ test("a new alias opens on the first offered model and lists each model once", a
   assert.deepEqual(menuLabels(), ["Opus 5.5", "Other…"]);
 });
 
+test("a new alias follows the first offered model across connection changes until the user picks one", async () => {
+  const { body, model } = mountAliasForm({ connection: "claude" }, { config: aliasConnections, catalog: aliasCatalog, isNew: true });
+  await button("Connection", model).fire("click");
+  await pickOption("codex");
+  assert.equal(button("Model", model).getAttribute("title"), "gpt-6.2-sol");
+  assert.equal(body().model, "gpt-6.2-sol");
+  assert.equal(input("Model", model).value, "");
+  await button("Model", model).fire("click");
+  await pickOption("Other…");
+  await button("Connection", model).fire("click");
+  await pickOption("claude");
+  assert.equal(button("Model", model).getAttribute("title"), "Other…");
+});
+
 test("a saved model outside the catalog opens as Other… and saves unchanged", async () => {
   const { body, model } = mountAliasForm({ connection: "claude", model: "my-model" }, {
     config: aliasConnections, catalog: aliasCatalog,

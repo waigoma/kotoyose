@@ -1853,7 +1853,7 @@ test('every Child page shares one centred width and the overview keeps no privat
   assert.match(css, /^\.child \.page \{ width: 100%; max-width: 1280px; margin-inline: auto; \}$/m);
   assert.doesNotMatch(css, /#overview \{[^}]*max-width/);
   assert.doesNotMatch(css, /^#(?:settings|providers|folders|mcp)\s*\{[^}]*max-width/m);
-  assert.match(css, /^\.child \.main \{ max-width: none; \}$/m);
+  assert.match(css, /^\.child \.main \{ max-width: calc\(1280px \+ 64px\); \}$/m);
 });
 
 test('the Child MCP list scrolls in its own column with a sticky search on desktop only', () => {

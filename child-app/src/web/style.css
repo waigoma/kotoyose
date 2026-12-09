@@ -286,7 +286,7 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .child .settings-head:has(#policy-actions:not([hidden])) {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
   background: var(--page);
   margin-top: -12px;
   padding-block: 12px;
@@ -305,7 +305,7 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 
 #overview { gap: 24px; }
 .child .page { width: 100%; max-width: 1280px; margin-inline: auto; }
-.child .main { max-width: none; }
+.child .main { max-width: calc(1280px + 64px); }
 .overview-section { display: grid; gap: 8px; }
 #overview-login-problems:empty { display: none; }
 .overview-heading {
