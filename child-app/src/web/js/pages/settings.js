@@ -64,7 +64,7 @@ function renderUpdate(update) {
   const canRestart = restartAvailable();
   if (!canRestart && document.activeElement === restart) byId('account-button').focus();
   restart.hidden = !canRestart;
-  renderOverviewUpdate(update, appUpdateWork, canRestart);
+  renderOverviewUpdate(update, { work: appUpdateWork, canRestart, availableOffer: canStart ? offer : null });
   if (newHandoff) void api('update', { action: 'acknowledge' }).catch(() => {});
 }
 
