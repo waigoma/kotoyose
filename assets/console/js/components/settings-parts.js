@@ -48,13 +48,20 @@ export function descriptionField(value) {
   return input;
 }
 
-/** Pair the visible property labels and controls in a shared grid. */
+/** Pair labels and controls in a shared grid. Use setRowHidden(control, hidden) to toggle both cells. */
 export function propertyRows(rows) {
-  return el("div", { class: "prop-rows" }, rows.map(({ label, control, hidden }) => {
+  const cells = new Map();
+  const grid = el("div", { class: "prop-rows" }, rows.map(({ label, control, hidden, hint }) => {
     const caption = el("div", { class: "prop-label", hidden }, label);
-    const value = el("div", { class: "prop-value", hidden }, control);
+    const value = el("div", { class: "prop-value", hidden }, control,
+      hint == null ? null : el("p", { class: "hint" }, hint));
+    cells.set(control, [caption, value]);
     return [caption, value];
   }));
+  grid.setRowHidden = (control, hidden) => {
+    for (const cell of cells.get(control)) cell.hidden = hidden;
+  };
+  return grid;
 }
 
 const action = (label, props) => el("button", { type: "button", class: "btn btn-sm", ...props }, label);

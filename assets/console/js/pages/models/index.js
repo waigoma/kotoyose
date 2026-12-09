@@ -3,9 +3,9 @@
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { descriptionField } from "../../components/settings-parts.js";
+import { descriptionField, propertyRows } from "../../components/settings-parts.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
-import { field, fieldGroup, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
+import { orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
 import { modelLabel, providerLabel } from "../../components/model-label.js";
 import { confirmDiscardChanges, isPeekDirty } from "../../components/peek.js";
 import { notice } from "../../components/states.js";
@@ -129,17 +129,19 @@ export async function renderModels(main, context) {
         isChanged: isNew ? null : () => snapshot() !== savedFields,
         header: { description, badge: isNew ? null : el("span", { class: "model-ref mono hint" }, name) },
         sections: [
-          isNew ? field("Provider", provider) : null,
-          field("Label", label),
-          effortFields.fields,
-          field("Context window", contextWindow, { hint: hint("Tokens. Empty leaves it to the provider.") }),
-          field("Cost", cost, { hint: hint("Empty derives it from the output price.") }),
-          fieldGroup("Price, USD per 1M tokens", el("div", { class: "form-grid" }, field("Input", inputPrice), field("Output", outputPrice)), {
-            hint: hint("Empty uses the bundled price."),
-          }),
-          fieldGroup("Preferred connections, in order", connectionNames.length || (value.connections || []).length ? connections.node : hint("Nothing defined yet."), {
-            hint: hint("Tried top to bottom on each place. Empty uses the connections of the provider."),
-          }),
+          propertyRows([
+            ...(isNew ? [{ label: "Provider", control: provider }] : []),
+            { label: "Label", control: label },
+            ...effortFields.rows,
+            { label: "Context window", control: contextWindow, hint: "Tokens. Empty leaves it to the provider." },
+            { label: "Cost", control: cost, hint: "Empty derives it from the output price." },
+            { label: "Input price", control: inputPrice, hint: "USD per 1M tokens." },
+            { label: "Output price", control: outputPrice, hint: "Empty uses the bundled price." },
+            { label: "Preferred connections, in order",
+              control: el("div", { role: "group", "aria-label": "Preferred connections, in order" },
+                connectionNames.length || (value.connections || []).length ? connections.node : hint("Nothing defined yet.")),
+              hint: "Tried top to bottom on each place. Empty uses the connections of the provider." },
+          ]),
           isNew ? null : usedBySection(composeUsers(catalog, "model", name), { singular: "model", who: "compose alias" }),
           isNew ? null : placeMatrixSection(entry),
         ],

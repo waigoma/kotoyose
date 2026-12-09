@@ -66,6 +66,11 @@ test("editor inputs and property rows use the shared 32px height", () => {
   assert.match(rule(components, ".prop-label,\n.prop-value"), /min-height: 32px;/);
 });
 
+test("property labels align with the first control in tall rows", () => {
+  assert.match(rule(components, ".prop-rows"), /align-items: start;/);
+  assert.match(rule(components, ".prop-label,\n.prop-value"), /align-content: center;/);
+});
+
 test("editor item lists and MCP tools use the same row and description spacing", () => {
   assert.match(rule(components, ".item-list,\n.mcp-tool-list"), /gap: 4px;/);
   assert.match(rule(components, ".settings-item-row"), /padding-block: 6px;/);
@@ -92,11 +97,12 @@ test("menus opened from the editor stack above the overlay peek and below confir
   assert.ok(menu < confirm, `search menu (${menu}) below confirm dialogs (${confirm})`);
 });
 
-test("the folder popover is declared once and cannot be wider than its picker", () => {
-  assert.equal(components.match(/^\.path-picker-popover\s*\{/gm)?.length, 1);
-  const popover = rule(components, ".path-picker-popover");
-  assert.match(popover, /min-width: min\(20rem, 100%\);/);
-  assert.match(popover, /align-items: stretch;/);
+test("the folder dialog fits the viewport and scrolls its rows", () => {
+  assert.equal(components.match(/^\.folder-dialog\s*\{/gm)?.length, 1);
+  assert.match(rule(components, ".folder-dialog"), /width: min\(560px, 100vw - 48px\);/);
+  const rows = rule(components, ".folder-dialog .path-picker-rows");
+  assert.match(rows, /height: 320px;/);
+  assert.match(rows, /overflow: auto;/);
   assert.doesNotMatch(rule(components, ".peek-body"), /overflow: visible/);
 });
 
@@ -137,4 +143,24 @@ test("desktop split editors keep their actions visible while scrolling", () => {
   assert.match(header, /position: sticky;/);
   assert.match(header, /top: 0;/);
   assert.match(header, /background: var\(--card\);/);
+});
+
+test("Chat keeps compact folder rows, inset glyphs and a larger mobile touch target", () => {
+  const chat = readFileSync(new URL("../assets/console/css/pages/chat.css", import.meta.url), "utf8");
+  const row = rule(chat, ".chat-selection-side .path-entry,\n.chat-selection-side .folder-row");
+  assert.match(row, /height: 26px;/);
+  assert.match(row, /font-size: 12\.5px;/);
+  assert.match(row, /padding: 0 8px 0 29px;/);
+  const icon = rule(chat, ".chat-selection-side .folder-row-icon");
+  assert.match(icon, /left: 9px;/);
+  assert.match(icon, /mask: var\(--chat-folder-icon\)/);
+  assert.match(chat, /\.chat-selection-side \.folder-row \{ min-height: 40px; \}/);
+  assert.doesNotMatch(chat, /\.path-entry(?:\.path-dir| \.place-tag)/);
+});
+
+test("the Host list search sticks only in the desktop split, where the list scrolls", () => {
+  const base = readFileSync(new URL("../assets/console/css/base.css", import.meta.url), "utf8");
+  const desktop = base.match(/@media \(min-width: 960px\) \{([\s\S]*?)^\}/m)?.[1] ?? "";
+  assert.match(rule(desktop, ".entity-list-pane > .entity-list-search"), /position: sticky;/);
+  assert.doesNotMatch(base.replace(desktop, ""), /entity-list-search \{[^}]*position: sticky;/);
 });

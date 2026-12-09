@@ -42,7 +42,7 @@ export async function renderAliases(main, context) {
     }),
     editor: ({ name, isNew, value }) => {
       const compose = isNew ? aliasComposePrefill(context.query) : null;
-      const { sections, body, description } = aliasForm(compose ? { ...value, compose } : value, { config, children, catalog, mcpStatus, tags });
+      const { sections, body, description } = aliasForm(compose ? { ...value, compose } : value, { config, children, catalog, mcpStatus, tags, isNew });
       const tagList = tagChips("alias", isNew ? null : name, isNew ? [] : (aliasTags?.[name] ?? []), { error: tagsError, suggestions: Object.values(aliasTags || {}).flat() });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,

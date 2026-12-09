@@ -72,7 +72,9 @@ export async function request(path, data, stream = false, method = data === unde
   if (response.status === 401 && !closed) disconnected();
   if (response.ok && stream) return response;
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || text.httpError(response.status));
+  if (!response.ok) {
+    throw Object.assign(new Error(result.error || text.httpError(response.status)), { status: response.status });
+  }
   return result;
 }
 

@@ -3,7 +3,9 @@ use std::{io, path::PathBuf, sync::Arc, time::Duration};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, FromRequest, Path, Request, State},
+    extract::{
+        DefaultBodyLimit, FromRequest, Path, Query, Request, State, rejection::QueryRejection,
+    },
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -14,6 +16,8 @@ use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
 };
+use kotoyose_protocol::FolderListResult;
+use kotoyose_runtime::folders::{self, FolderError};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::json;
 use tokio::{
@@ -131,6 +135,14 @@ const CONSOLE_MODULES: &[(&str, &str)] = &[
         include_str!("../../assets/console/js/components/form.js"),
     ),
     (
+        "/js/console/components/folder-browser.js",
+        include_str!("../../assets/console/js/components/folder-browser.js"),
+    ),
+    (
+        "/js/console/components/folder-dialog.js",
+        include_str!("../../assets/console/js/components/folder-dialog.js"),
+    ),
+    (
         "/js/console/components/kv-editor.js",
         include_str!("../../assets/console/js/components/kv-editor.js"),
     ),
@@ -150,6 +162,7 @@ const CONSOLE_MODULES: &[(&str, &str)] = &[
 
 const CHILD_MODULES: &[(&str, &str)] = &[
     ("/js/main.js", include_str!("web/js/main.js")),
+    ("/js/folders.js", include_str!("web/js/folders.js")),
     (
         "/js/providers/login.js",
         include_str!("web/js/providers/login.js"),
@@ -265,6 +278,7 @@ fn router(web: Web) -> Router {
         .route("/api/status", get(status))
         .route("/api/session", post(exchange_session))
         .route("/api/policy", get(load_policy).post(save_policy))
+        .route("/api/folders", get(list_folders))
         .route("/api/settings", get(settings).post(save_settings))
         .route("/api/host-mcp", get(host_mcps).post(edit_host_mcp))
         .route("/api/components", get(component_status))
@@ -689,6 +703,60 @@ async fn logs(State(web): State<Web>) -> Result<Json<Vec<String>>, ApiError> {
         .map_err(|_| ApiError::internal(messages::LOGS_LOAD))?
         .map_err(|_| ApiError::internal(messages::LOGS_LOAD))?;
     Ok(Json(lines))
+}
+
+#[derive(Deserialize)]
+struct FolderQuery {
+    path: Option<PathBuf>,
+}
+
+async fn list_folders(
+    query: Result<Query<FolderQuery>, QueryRejection>,
+) -> Result<Json<FolderListResult>, ApiError> {
+    let Query(query) =
+        query.map_err(|error| ApiError::new(error.status(), messages::INVALID_INPUT))?;
+    let result = tokio::task::spawn_blocking(move || {
+        let path = query
+            .path
+            .or_else(std::env::home_dir)
+            .ok_or_else(|| ApiError::internal(messages::FOLDERS_HOME_UNAVAILABLE))?;
+        let raw = path.as_os_str().to_string_lossy();
+        if raw.starts_with("//") || raw.starts_with(r"\\") {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                messages::FOLDERS_UNC_UNSUPPORTED,
+            ));
+        }
+        #[cfg(windows)]
+        if !matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(prefix))
+                if matches!(prefix.kind(), std::path::Prefix::Disk(_))
+        ) {
+            return Err(folder_api_error(FolderError::NotAbsolute));
+        }
+        let root = path
+            .ancestors()
+            .last()
+            .filter(|root| root.is_absolute())
+            .ok_or_else(|| folder_api_error(FolderError::NotAbsolute))?;
+        folders::list_dir(Some(&path), &[root.to_path_buf()]).map_err(folder_api_error)
+    })
+    .await
+    .map_err(|_| ApiError::internal(messages::FOLDERS_TASK_FAILED))??;
+    Ok(Json(result))
+}
+
+fn folder_api_error(error: FolderError) -> ApiError {
+    let status = match error {
+        FolderError::NotAbsolute | FolderError::ParentSegment | FolderError::NotDirectory => {
+            StatusCode::BAD_REQUEST
+        }
+        FolderError::OutsideRoots => StatusCode::FORBIDDEN,
+        FolderError::NotFound => StatusCode::NOT_FOUND,
+        FolderError::Io => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    ApiError::new(status, error.to_string())
 }
 
 #[derive(Deserialize)]

@@ -15,7 +15,7 @@ regex = "1"
 reqwest.workspace = true
 chrono.workspace = true
 anyhow = "1"
-axum = { version = "0.8.9", default-features = false, features = ["json"] }
+axum = { version = "0.8.9", default-features = false, features = ["json", "query"] }
 base64 = "0.23"
 futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.4.3"

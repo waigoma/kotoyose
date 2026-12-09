@@ -1,6 +1,6 @@
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { editorHeader } from "../../components/settings-parts.js";
+import { editorHeader, propertyRows } from "../../components/settings-parts.js";
 import { createDirtyTracker, openPeek } from "../../components/peek.js";
 import { installationLabel } from "./declaration-view.js";
 
@@ -42,11 +42,11 @@ export function declarationEditor({ row, templates = [], name, preview, back, on
       finally { if (target) target.disabled = false; }
     },
   }, label);
-  const field = (container, key, label, value = "", options = null, multiline = false) => {
-    const input = options ? el("select", { name: key, class: "input" }, options.map((v) => el("option", { value: v }, v)))
-      : el(multiline ? "textarea" : "input", { name: key, class: multiline ? "input input-mono textarea" : /^(id|version|binary|sha256|.*_hosts|signed_out_pattern|member|official_url|official_binary_name)$/.test(key) ? "input input-mono" : "input", rows: multiline ? 3 : undefined });
+  const field = (rows, key, label, value = "", options = null, multiline = false, hint = null) => {
+    const input = options ? el("select", { name: key, "aria-label": label, class: "input" }, options.map((v) => el("option", { value: v }, v)))
+      : el(multiline ? "textarea" : "input", { name: key, "aria-label": label, class: multiline ? "input input-mono textarea" : /^(id|version|binary|sha256|.*_hosts|signed_out_pattern|member|official_url|official_binary_name)$/.test(key) ? "input input-mono" : "input", rows: multiline ? 3 : undefined });
     input.value = value;
-    container.append(el("label", { class: multiline ? "field wide" : "field" }, el("span", { class: "field-label" }, label), input));
+    rows.push({ label, control: input, hint });
     return input;
   };
   const show = (tab) => {
@@ -67,33 +67,34 @@ export function declarationEditor({ row, templates = [], name, preview, back, on
   const defaultShell = (platform) => platform.startsWith("windows-") ? "powershell" : "bash";
   const addPlatform = (key = "linux-x64", data = {}) => {
     const row = el("div", { class: "probe-box form" });
-    const grid = el("div", { class: "form-grid" });
+    const platformRows = [];
     const pin = data.install || {};
     const controls = {};
-    controls.platform = field(grid, "platform", "Platform", key,
+    controls.platform = field(platformRows, "platform", "Platform", key,
       ["linux-x64", "linux-arm64", "windows-x64", "windows-arm64", "darwin-x64", "darwin-arm64"]);
-    controls.capability = field(grid, "max_capability", "Max capability", data.max_capability || "read",
+    controls.capability = field(platformRows, "max_capability", "Max capability", data.max_capability || "read",
       ["read", "write", "mcp", "unrestricted"]);
 
     const official = data.official_installer || {};
     const officialFields = el("div", { class: "form" });
-    const officialGrid = el("div", { class: "form-grid" });
+    const officialRows = [];
+    const shellRows = [];
     const officialSection = el("div", { class: "form" },
       el("h4", { class: "sub-title" }, "Official installer (default)"));
-    controls.official_shell = field(officialSection, "official_shell", "Installer shell",
+    controls.official_shell = field(shellRows, "official_shell", "Installer shell",
       official.shell ?? (data.install ? "" : defaultShell(key)), ["", "bash", "powershell"]);
     controls.official_shell.children[0].textContent = "Disabled (pinned binary only)";
-    controls.official_url = field(officialGrid, "official_url", "Installer HTTPS URL", official.url);
-    controls.official_binary_name = field(officialGrid, "official_binary_name", "Binary name", official.binary_name);
-    controls.official_binary_paths = field(officialGrid, "official_binary_paths", "Candidate binary paths (one per line)",
+    controls.official_url = field(officialRows, "official_url", "Installer HTTPS URL", official.url);
+    controls.official_binary_name = field(officialRows, "official_binary_name", "Binary name", official.binary_name);
+    controls.official_binary_paths = field(officialRows, "official_binary_paths", "Candidate binary paths (one per line)",
       (official.binary_paths || []).join("\n"), null, true);
-    controls.official_update = field(officialGrid, "official_update", "Update strategy",
+    controls.official_update = field(officialRows, "official_update", "Update strategy",
       official.update_argv?.length ? "update" : "reinstall", ["reinstall", "update"]);
     controls.official_update.children[0].textContent = "Re-run official installer";
     controls.official_update.children[1].textContent = "CLI subcommand: update";
     const command = el("p", { class: "hint mono", "aria-label": "Installer command preview" });
-    officialFields.append(officialGrid, command);
-    officialSection.append(officialFields);
+    officialFields.append(propertyRows(officialRows), command);
+    officialSection.append(propertyRows(shellRows), officialFields);
     const updateOfficial = () => {
       const shell = controls.official_shell.value;
       const url = controls.official_url.value.trim();
@@ -110,26 +111,29 @@ export function declarationEditor({ row, templates = [], name, preview, back, on
     });
     updateOfficial();
 
-    const pinnedGrid = el("div", { class: "form-grid" });
-    const pinned = el("details", { class: "decl-pinned", open: Boolean(data.install) },
-      el("summary", {}, "Pinned binary (optional, SHA-256)"), pinnedGrid);
+    const pinnedRows = [];
     for (const [name, label] of [["version", "Version"], ["binary", "Binary name"], ["sha256", "SHA-256"]])
-      controls[name] = field(pinnedGrid, name, label, pin[name] || "");
-    controls.format = field(pinnedGrid, "format", "Format", pin.format || "raw", ["raw", "tar.gz", "zip"]);
-    controls.urls = field(pinnedGrid, "urls", "Download URLs (one per line)", (pin.urls || []).join("\n"), null, true);
-    controls.member = field(pinnedGrid, "member", "Archive member (tar.gz / zip)", pin.member || "");
+      controls[name] = field(pinnedRows, name, label, pin[name] || "");
+    controls.format = field(pinnedRows, "format", "Format", pin.format || "raw", ["raw", "tar.gz", "zip"]);
+    controls.urls = field(pinnedRows, "urls", "Download URLs (one per line)", (pin.urls || []).join("\n"), null, true);
+    controls.member = field(pinnedRows, "member", "Archive member (tar.gz / zip)", pin.member || "");
     controls.original = data;
-    controls.layout = field(pinnedGrid, "archive_layout", "Archive layout", pin.directory ? "directory" : "member", ["member", "directory"]);
+    controls.layout = field(pinnedRows, "archive_layout", "Archive layout", pin.directory ? "directory" : "member", ["member", "directory"]);
     controls.layout.children[0].textContent = "Single binary (member)";
     controls.layout.children[1].textContent = "Directory bundle (directory + entrypoint)";
-    controls.directory = field(pinnedGrid, "directory", "Archive directory", pin.directory || "");
-    controls.entrypoint = field(pinnedGrid, "entrypoint", "Archive entrypoint", pin.entrypoint || "");
-    controls.entrypoint_args = field(pinnedGrid, "entrypoint_args", "Entrypoint args (optional)", (pin.entrypoint_args || []).join(", "), null, true);
+    controls.directory = field(pinnedRows, "directory", "Archive directory", pin.directory || "");
+    controls.entrypoint = field(pinnedRows, "entrypoint", "Archive entrypoint", pin.entrypoint || "");
+    controls.entrypoint_args = field(pinnedRows, "entrypoint_args", "Entrypoint args (optional)", (pin.entrypoint_args || []).join(", "), null, true);
+    const pinnedGrid = propertyRows(pinnedRows);
+    const pinned = el("details", { class: "decl-pinned", open: Boolean(data.install) },
+      el("summary", {}, "Pinned binary (optional, SHA-256)"), pinnedGrid);
     const updateMember = () => {
       const archive = ["tar.gz", "zip"].includes(controls.format.value);
-      controls.layout.parentNode.hidden = !archive;
-      controls.member.parentNode.hidden = !archive || controls.layout.value !== "member";
-      controls.entrypoint_args.parentNode.hidden = controls.directory.parentNode.hidden = controls.entrypoint.parentNode.hidden = !archive || controls.layout.value !== "directory";
+      pinnedGrid.setRowHidden(controls.layout, !archive);
+      pinnedGrid.setRowHidden(controls.member, !archive || controls.layout.value !== "member");
+      for (const control of [controls.directory, controls.entrypoint, controls.entrypoint_args]) {
+        pinnedGrid.setRowHidden(control, !archive || controls.layout.value !== "directory");
+      }
     };
     controls.layout.addEventListener("change", updateMember);
     controls.format.addEventListener("change", updateMember);
@@ -140,7 +144,7 @@ export function declarationEditor({ row, templates = [], name, preview, back, on
       platforms.forEach((p, index) => { p.heading.textContent = `Platform ${index + 1}`; });
     });
     removePlatform.className = "btn btn-sm btn-quiet-danger";
-    row.append(el("div", { class: "sub-head" }, controls.heading, removePlatform), grid, officialSection, pinned);
+    row.append(el("div", { class: "sub-head" }, controls.heading, removePlatform), propertyRows(platformRows), officialSection, pinned);
     platforms.push(controls);
     platformList.append(row);
   };
@@ -149,45 +153,42 @@ export function declarationEditor({ row, templates = [], name, preview, back, on
     fields = {};
     platforms = [];
     platformList.replaceChildren();
-    const section = (title) => {
-      const grid = el("div", { class: "form-grid" });
-      form.append(el("div", { class: "sub-section" }, el("h4", { class: "sub-title" }, title), grid));
-      return grid;
-    };
-    const identityGrid = section("Identity");
+    const section = (title, grid) => el("div", { class: "sub-section" }, el("h4", { class: "sub-title" }, title), grid);
+    const identityRows = [];
     const identity = base.identity || {};
     for (const [key, label] of [["id", "ID"], ["display_name", "Display name"], ["publisher", "Publisher"]])
-      fields[key] = field(identityGrid, key, label, identity[key] || "");
-    fields.driver = field(identityGrid, "driver", "Driver", base.driver?.id || "cli.acp", ["cli.acp", "cli.print", "claude.agent-sdk", "codex.app-server"]);
-    form.append(el("h4", { class: "sub-title" }, "Platforms"), platformList, el("div", { class: "form-actions" }, button("Add platform", () => addPlatform())));
+      fields[key] = field(identityRows, key, label, identity[key] || "");
+    fields.driver = field(identityRows, "driver", "Driver", base.driver?.id || "cli.acp", ["cli.acp", "cli.print", "claude.agent-sdk", "codex.app-server"]);
+    form.append(section("Identity", propertyRows(identityRows)), el("h4", { class: "sub-title" }, "Platforms"), platformList, el("div", { class: "form-actions" }, button("Add platform", () => addPlatform())));
     const entries = Object.entries(base.platforms || {});
     if (entries.length) entries.forEach(([key, data]) => addPlatform(key, data));
     else addPlatform();
-    const networkGrid = section("Network");
+    const networkRows = [];
     for (const [key, label] of [["download_hosts", "Download hosts"], ["login_hosts", "Login hosts"], ["runtime_hosts", "Runtime hosts"]])
-      fields[key] = field(networkGrid, key, label, (base.network?.[key] || []).join(", "));
-    const operationsGrid = section("Operations");
-    fields.login = field(operationsGrid, "login", "Login command preset", base.operations?.login?.argv?.join(" ") || "login",
+      fields[key] = field(networkRows, key, label, (base.network?.[key] || []).join(", "));
+    form.append(section("Network", propertyRows(networkRows)));
+    const operationsRows = [];
+    fields.login = field(operationsRows, "login", "Login command preset", base.operations?.login?.argv?.join(" ") || "login",
       ["login", "login --device-auth", "auth login --claudeai", "-p /usage --output-format json"]);
-    fields.flow = field(operationsGrid, "flow", "Login flow", base.operations?.login?.flow || "browser_wait",
+    fields.flow = field(operationsRows, "flow", "Login flow", base.operations?.login?.flow || "browser_wait",
       ["device_code", "browser_wait", "paste_code"]);
-    fields.status = field(operationsGrid, "status", "Status command preset", base.operations?.status?.argv?.join(" ") || "status",
+    fields.status = field(operationsRows, "status", "Status command preset", base.operations?.status?.argv?.join(" ") || "status",
       ["status", "login status", "models", "status --format json", "auth status --json", "-p /usage --output-format json"]);
-    fields.pattern = field(operationsGrid, "signed_out_pattern", "Signed-out pattern (optional)", base.operations?.status?.signed_out_pattern || "");
-    fields.argv = field(operationsGrid, "print_argv", "Print driver argv", base.print?.argv?.join(" ") || "-- {prompt}",
+    fields.pattern = field(operationsRows, "signed_out_pattern", "Signed-out pattern (optional)", base.operations?.status?.signed_out_pattern || "");
+    fields.argv = field(operationsRows, "print_argv", "Print driver argv", base.print?.argv?.join(" ") || "-- {prompt}",
       ["-- {prompt}", "--prompt={prompt}"]);
     const acpArgv = base.acp?.argv?.join(" ") || "acp --model {model}";
-    fields.acp = field(operationsGrid, "acp_argv", "ACP driver argv", acpArgv,
-      [...new Set(["acp --model {model}", "acp", acpArgv])]);
-    const acpHint = el("p", { class: "hint" }, "ACP driver argv: acp --model {model}. Template-specific ACP arguments are preserved. The server validates supported capability and command combinations.");
+    fields.acp = field(operationsRows, "acp_argv", "ACP driver argv", acpArgv,
+      [...new Set(["acp --model {model}", "acp", acpArgv])], false,
+      "ACP driver argv: acp --model {model}. Template-specific ACP arguments are preserved. The server validates supported capability and command combinations.");
+    const operationsGrid = propertyRows(operationsRows);
     const updateDriver = () => {
-      fields.argv.parentNode.hidden = fields.driver.value !== "cli.print";
-      fields.acp.parentNode.hidden = fields.driver.value !== "cli.acp";
-      acpHint.hidden = fields.driver.value !== "cli.acp";
+      operationsGrid.setRowHidden(fields.argv, fields.driver.value !== "cli.print");
+      operationsGrid.setRowHidden(fields.acp, fields.driver.value !== "cli.acp");
     };
     fields.driver.addEventListener("change", updateDriver);
     updateDriver();
-    form.append(acpHint, el("div", { class: "form-actions" },
+    form.append(section("Operations", operationsGrid), el("div", { class: "form-actions" },
       button("Preview JSON", () => { build(); show("json"); })));
   };
   const build = () => {

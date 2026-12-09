@@ -128,9 +128,9 @@ test('settings_sections_show_only_their_controls', async () => {
     ['updates', 'Updates', 'update-card'],
     ['startup', 'Startup', 'idle-form', 'autostart-form'],
     ['sandbox', 'Sandbox', 'codex-sandbox'],
-    ['folders', 'Folders', 'roots'],
+    ['folders', 'Workspaces', 'roots'],
     ['local-llms', 'Local LLMs', 'local-llm'],
-    ['mcp', 'MCP servers', 'mcp', 'host-mcp-card'],
+    ['mcp', 'MCP servers', 'mcp-list', 'mcp'],
     ['session-history', 'Session history', 'session-import-sources', 'session-import-origin-hint'],
     ['logs', 'Logs', 'log-panel'],
   ];
@@ -654,7 +654,7 @@ test('Workspace approves and revokes the reviewed host MCP version', async () =>
   await flush();
   ui.select('mcp');
   await flush();
-  assert.equal(ui.elements.get('host-mcp-card').hidden, false);
+  assert.equal(ui.visible('host-mcp-offers'), true);
   const button = () => ui.elements.get('host-mcp-offers').all('button')[0];
   assert.equal(button().textContent, 'Approve this version');
   button().fire('click');
@@ -663,6 +663,217 @@ test('Workspace approves and revokes the reviewed host MCP version', async () =>
   button().fire('click');
   await flush();
   assert.equal(button().textContent, 'Approve this version');
+});
+
+const mcpFixture = async ({ policy = emptyPolicy, host = { enabled: false }, posts = [] } = {}) => {
+  const ui = await browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return method === 'GET' ? [200, policyRead(policy)] : [200, { revision: 'saved', warnings: [] }];
+    assert.equal(path, '/api/host-mcp');
+    if (method === 'POST') {
+      posts.push(body);
+      return [200, { saved: true }];
+    }
+    return [200, host];
+  });
+  await flush();
+  await ui.select('mcp');
+  await flush();
+  return ui;
+};
+const mcpEntries = (ui) => ui.elements.get('mcp-list').all('button').filter((node) => node.className === 'mcp-list-button');
+const mcpNames = (ui) => mcpEntries(ui).map((node) => node.all('span')[0].textContent);
+const mcpEditor = (ui) => ui.elements.get('mcp').all('fieldset').find((node) => !node.hidden);
+
+test('MCP servers list local entries and host offers beside one editor', async () => {
+  const fingerprint = 'a'.repeat(64);
+  const version = 'b'.repeat(64);
+  const policy = { ...emptyPolicy, mcp: {
+    alpha: { command: 'node', args: [], env: {} },
+    beta: { command: 'python', args: ['-m', 'beta'], env: {}, description: 'Beta tool' },
+  } };
+  const ui = await mcpFixture({ policy, host: {
+    enabled: true, approved: {}, catalog: { fingerprint, offers: [{ name: 'search', description: 'Search docs', tools: ['lookup'], version }] },
+  } });
+  const headings = ui.elements.get('mcp-list').all('h3').map(({ textContent }) => textContent);
+  assert.deepEqual(headings, ['On this child', 'From the host']);
+  assert.deepEqual(mcpNames(ui), ['alpha', 'beta', 'search']);
+  assert.equal(mcpEntries(ui)[0].getAttribute('aria-current'), 'true');
+  assert.deepEqual(mcpEditor(ui).all('div').filter((node) => node.className === 'prop-label').map(({ textContent }) => textContent),
+    ['Name', 'Description', 'Command', 'Arguments', 'Environment']);
+  assert.equal(ui.visible('host-mcp-offers'), false);
+  await mcpEntries(ui)[1].fire('click');
+  assert.equal(mcpEditor(ui).all('input')[0].value, 'beta');
+  assert.equal(mcpEditor(ui).all('input')[1].value, 'Beta tool');
+  assert.equal(mcpEntries(ui)[1].getAttribute('aria-current'), 'true');
+  await mcpEntries(ui)[2].fire('click');
+  assert.equal(mcpEditor(ui), undefined);
+  assert.equal(ui.visible('host-mcp-offers'), true);
+  assert.match(ui.elements.get('host-mcp-offers').textContent, /Search docs/);
+});
+
+test('the From the host group appears only while host MCP is enabled', async () => {
+  const ui = await mcpFixture({ policy: { ...emptyPolicy, mcp: { alpha: { command: 'node', args: [], env: {} } } } });
+  assert.deepEqual(ui.elements.get('mcp-list').all('h3').map(({ textContent }) => textContent), ['On this child']);
+  assert.deepEqual(mcpNames(ui), ['alpha']);
+});
+
+test('New MCP server adds an entry and selects it under the name typed', async () => {
+  const ui = await mcpFixture();
+  assert.equal(ui.elements.get('add-mcp').textContent, 'New MCP server');
+  ui.elements.get('add-mcp').onclick();
+  const [name, , command] = mcpEditor(ui).all('input');
+  assert.equal(mcpEntries(ui).length, 1);
+  name.value = 'docs';
+  await name.fire('input');
+  assert.deepEqual(mcpNames(ui), ['docs']);
+  assert.equal(mcpEntries(ui)[0].getAttribute('aria-current'), 'true');
+  command.value = 'npx';
+  assert.equal(ui.elements.get('policy-unsaved').hidden, false);
+});
+
+test('Remove one of three, edit another, add one, and Save keeps every remaining entry', async () => {
+  const policy = { ...emptyPolicy, workspace_roots: ['/work'], mcp: {
+    one: { command: 'node', args: [], env: {} },
+    two: { command: 'npm', args: ['run'], env: { A: '1' } },
+    three: { command: 'python', args: [], env: {} },
+  } };
+  const ui = await mcpFixture({ policy });
+  await mcpEntries(ui)[0].fire('click');
+  await mcpEditor(ui).all('button').filter((node) => node.textContent === 'Remove').at(-1).fire('click');
+  assert.deepEqual(mcpNames(ui), ['two', 'three']);
+  await mcpEntries(ui)[1].fire('click');
+  mcpEditor(ui).all('input')[2].value = 'py';
+  ui.elements.get('add-mcp').onclick();
+  const added = mcpEditor(ui).all('input');
+  added[0].value = 'four';
+  added[2].value = 'node';
+  await ui.elements.get('policy-form').onsubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(ui.policyBodies.length, 1);
+  const saved = JSON.parse(ui.policyBodies[0]).policy.mcp;
+  assert.deepEqual(Object.keys(saved), ['two', 'three', 'four']);
+  assert.deepEqual(saved.two, { command: 'npm', args: ['run'], env: { A: '1' }, description: null });
+  assert.equal(saved.three.command, 'py');
+  assert.equal(saved.four.command, 'node');
+});
+
+test('the list search filters entries by name without marking the policy edited', async () => {
+  const policy = { ...emptyPolicy, mcp: {
+    alpha: { command: 'node', args: [], env: {} },
+    beta: { command: 'node', args: [], env: {} },
+    gamma: { command: 'node', args: [], env: {} },
+  } };
+  const ui = await mcpFixture({ policy });
+  const search = ui.elements.get('mcp-search');
+  const typed = () => ({ bubbles: true, stopPropagation() { this.stopped = true; } });
+  search.value = 'ta';
+  await search.fire('input', typed());
+  assert.deepEqual(mcpNames(ui), ['beta']);
+  assert.equal(ui.elements.get('policy-unsaved').hidden, true);
+  search.value = '';
+  await search.fire('input', typed());
+  assert.deepEqual(mcpNames(ui), ['alpha', 'beta', 'gamma']);
+});
+
+test('Enter in the MCP search does not submit the policy form', async () => {
+  const policy = { ...emptyPolicy, mcp: { alpha: { command: 'node', args: [], env: {} } } };
+  const ui = await mcpFixture({ policy });
+  const enter = { key: 'Enter', bubbles: true, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+  await ui.elements.get('mcp-search').fire('keydown', enter);
+  assert.equal(enter.defaultPrevented, true);
+});
+
+test('a host offer editor shows its status and Approve posts the reviewed version', async () => {
+  const fingerprint = 'a'.repeat(64);
+  const version = 'b'.repeat(64);
+  const posts = [];
+  let approved = {};
+  const ui = await browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    assert.equal(path, '/api/host-mcp');
+    if (method === 'POST') {
+      posts.push(body);
+      approved = body.approve ? { search: version } : {};
+      return [200, { saved: true }];
+    }
+    return [200, { enabled: true, approved, catalog: { fingerprint, offers: [{ name: 'search', description: 'Search docs', tools: ['lookup'], version }] } }];
+  });
+  await flush();
+  await ui.select('mcp');
+  await flush();
+  assert.match(ui.elements.get('host-mcp-offers').textContent, /needs approval/);
+  const approve = ui.elements.get('host-mcp-offers').all('button')[0];
+  assert.equal(approve.textContent, 'Approve this version');
+  await approve.fire('click');
+  await flush();
+  assert.deepEqual(posts, [{ fingerprint, name: 'search', version, approve: true }]);
+  assert.match(ui.elements.get('host-mcp-offers').textContent, /approved/);
+  assert.equal(ui.elements.get('host-mcp-offers').all('button')[0].textContent, 'Revoke approval');
+});
+
+test('local MCP editor inputs carry their field names and each editor has a heading', async () => {
+  const policy = { ...emptyPolicy, mcp: { alpha: { command: 'node', args: [], env: {} } } };
+  const ui = await mcpFixture({ policy });
+  const [name, description, command] = mcpEditor(ui).all('input');
+  assert.deepEqual([name, description, command].map((node) => node.getAttribute('aria-label')), ['Name', 'Description', 'Command']);
+  assert.equal(mcpEditor(ui).all('h2')[0].textContent, 'alpha');
+  assert.equal(ui.elements.get('mcp-search').placeholder, 'Search MCP servers…');
+});
+
+test('selecting an MCP entry keeps keyboard focus on its list row', async () => {
+  const policy = { ...emptyPolicy, mcp: {
+    alpha: { command: 'node', args: [], env: {} },
+    beta: { command: 'node', args: [], env: {} },
+  } };
+  const ui = await mcpFixture({ policy });
+  mcpEntries(ui)[1].focus();
+  await mcpEntries(ui)[1].fire('click');
+  const focused = document.activeElement;
+  assert.equal(focused.className, 'mcp-list-button');
+  assert.equal(focused.all('span')[0].textContent, 'beta');
+  assert.equal(focused.getAttribute('aria-current'), 'true');
+});
+
+test('host offers stay usable when the policy fails to load', async () => {
+  const fingerprint = 'a'.repeat(64);
+  const version = 'b'.repeat(64);
+  const posts = [];
+  const ui = await browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [500, { error: 'Policy unavailable.' }];
+    assert.equal(path, '/api/host-mcp');
+    if (method === 'POST') {
+      posts.push(body);
+      return [200, { saved: true }];
+    }
+    return [200, { enabled: true, approved: {}, catalog: { fingerprint, offers: [{ name: 'search', description: 'Search docs', tools: ['lookup'], version }] } }];
+  });
+  await flush();
+  await ui.select('mcp');
+  await flush();
+  const inside = (node, id) => {
+    for (let current = node; current; current = current.parentElement) if (current === ui.elements.get(id)) return true;
+    return false;
+  };
+  assert.equal(ui.elements.get('policy-inputs').disabled, true);
+  assert.equal(ui.elements.get('mcp-inputs').disabled, true);
+  assert.equal(ui.elements.get('add-mcp').disabled, true);
+  assert.equal(inside(ui.elements.get('mcp-search'), 'policy-inputs'), false);
+  const approve = ui.elements.get('host-mcp-offers').all('button')[0];
+  assert.equal(inside(approve, 'policy-inputs'), false);
+  assert.equal(inside(approve, 'mcp-inputs'), false);
+  assert.equal(approve.disabled, false);
+  await approve.fire('click');
+  await flush();
+  assert.deepEqual(posts, [{ fingerprint, name: 'search', version, approve: true }]);
 });
 
 test('Workspace shows a published stdio command as information only', async () => {
@@ -687,8 +898,7 @@ test('Workspace shows a published stdio command as information only', async () =
   await flush();
   ui.select('mcp');
   await flush();
-  const details = ui.elements.get('host-mcp-offers').all('p')
-    .find((node) => node.className === 'hint host-mcp-details').textContent;
+  const details = ui.elements.get('host-mcp-offers').textContent;
   assert.match(details, /\/opt\/kotoyose\/host-only-stdio/);
   assert.match(details, /does not run it/);
 });
@@ -719,8 +929,7 @@ test('Workspace shows stdio args, cwd, and env names without secret values', asy
   await flush();
   ui.select('mcp');
   await flush();
-  const details = ui.elements.get('host-mcp-offers').all('p')
-    .find((node) => node.className === 'hint host-mcp-details').textContent;
+  const details = ui.elements.get('host-mcp-offers').textContent;
   assert.match(details, /--serve/);
   assert.match(details, /\/srv\/host-files/);
   assert.match(details, /TOKEN/);
@@ -748,8 +957,7 @@ test('Workspace shows all tools and a version-changed marker', async () => {
   await flush();
   ui.select('mcp');
   await flush();
-  const details = ui.elements.get('host-mcp-offers').all('p')
-    .find((node) => node.className === 'hint host-mcp-details').textContent;
+  const details = ui.elements.get('host-mcp-offers').textContent;
   assert.match(details, /All tools/);
   assert.match(details, /Version changed/);
 });
@@ -776,8 +984,7 @@ test('Workspace shows Kotoyose delegation and the delegate names', async () => {
   await flush();
   ui.select('mcp');
   await flush();
-  const details = ui.elements.get('host-mcp-offers').all('p')
-    .find((node) => node.className === 'hint host-mcp-details').textContent;
+  const details = ui.elements.get('host-mcp-offers').textContent;
   assert.match(details, /Kotoyose delegation/);
   assert.ok(details.includes(`Delegates: ${delegates.join(', ')}`));
 });
@@ -1456,6 +1663,17 @@ test('folders_and_mcp_are_main_nav_pages_not_settings', async () => {
   const ui = await browser(navReply);
   await flush();
   assert.deepEqual(pagesIn('main-nav'), ['overview', 'providers', 'mcp', 'folders']);
+  const nav = ui.elements.get('main-nav');
+  const navItems = (section) => section.all('button').map(({ dataset, textContent }) =>
+    [dataset.page, textContent]);
+  assert.deepEqual(nav.children.map((group) => [
+    group.all('div').find((node) => node.className === 'nav-section-label')?.textContent,
+    navItems(group),
+  ]), [
+    [undefined, [['overview', 'Overview']]],
+    ['Models', [['providers', 'Providers']]],
+    ['Library', [['mcp', 'MCP servers'], ['folders', 'Workspaces']]],
+  ]);
   assert.deepEqual(pagesIn('settings-nav'), [
     'settings/connection', 'settings/updates', 'settings/startup',
     'settings/sandbox', 'settings/local-llms', 'settings/session-history', 'settings/logs',
@@ -1467,9 +1685,9 @@ test('folders_and_mcp_are_main_nav_pages_not_settings', async () => {
   assert.equal(ui.visible('settings-nav'), false);
   assert.equal(ui.visible('settings'), true);
   assert.equal(ui.visible('policy-actions'), true);
-  assert.equal(ui.elements.get('settings-title').textContent, 'Folders');
+  assert.equal(ui.elements.get('settings-title').textContent, 'Workspaces');
   assert.equal(ui.visible('roots'), true);
-  assert.equal(ui.visible('host-mcp-card'), false);
+  assert.equal(ui.visible('mcp-list'), false);
   await ui.select('mcp');
   await flush();
   assert.equal(ui.current(), 'mcp');
@@ -1477,6 +1695,110 @@ test('folders_and_mcp_are_main_nav_pages_not_settings', async () => {
   assert.equal(ui.visible('roots'), false);
   assert.equal(ui.visible('mcp'), true);
   assert.equal(ui.visible('policy-actions'), true);
+});
+
+test('workspace Browse buttons have accessible names that follow their row numbers', async () => {
+  const ui = await browser((request) => request.path === '/api/policy'
+    ? [200, policyRead({ ...emptyPolicy, workspace_roots: ['/work', '/srv/demo'] })]
+    : navReply(request));
+  await flush();
+  await ui.select('folders');
+  await flush();
+  const roots = ui.elements.get('roots');
+  const browseButtons = () => roots.all('button').filter((item) => item.textContent === 'Browse…');
+  const [first, second] = browseButtons();
+  const labels = ['Browse folders for workspace folder 1', 'Browse folders for workspace folder 2'];
+  assert.deepEqual(browseButtons().map((item) => item.getAttribute('aria-label')), labels);
+
+  const down = roots.all('button').find((item) => item.getAttribute('aria-label') === 'Move down');
+  await down.fire('click');
+  assert.deepEqual(browseButtons(), [second, first]);
+  assert.deepEqual(browseButtons().map((item) => item.getAttribute('aria-label')), labels);
+});
+
+test('choosing a workspace folder updates only its row and marks the policy dirty', async () => {
+  const ui = await browser((request) => {
+    if (request.path === '/api/policy') {
+      return [200, policyRead({ ...emptyPolicy, workspace_roots: ['/work', '/srv/demo'] })];
+    }
+    if (request.path === '/api/folders?path=%2Fwork') {
+      assert.equal(request.authorization, 'Bearer session-token');
+      return [200, {
+        path: '/work', parent: '/', directories: [{ name: 'demo', path: '/work/demo' }],
+        truncated: false,
+      }];
+    }
+    if (request.path === '/api/folders?path=%2Fwork%2Fdemo') {
+      return [200, { path: '/work/demo', parent: '/work', directories: [], truncated: false }];
+    }
+    return navReply(request);
+  });
+  await flush();
+  await ui.select('folders');
+  await flush();
+  const roots = ui.elements.get('roots');
+  const browse = roots.all('button').filter((item) => item.textContent === 'Browse…');
+  const values = () => roots.all('input').map((item) => item.value);
+  assert.equal(browse.length, 2);
+  const choosing = browse[0].fire('click');
+  await flush();
+  const [dialog] = document.body.all('dialog');
+  assert.ok(dialog);
+  assert.match(dialog.textContent, /on this machine/);
+  await findButton(dialog, 'demo').fire('click');
+  assert.equal(dialog.all('input')[0].value, '/work/demo');
+  assert.deepEqual(values(), ['/work', '/srv/demo']);
+  assert.equal(ui.visible('policy-unsaved'), false);
+  const choose = findButton(dialog, 'Choose this folder');
+  assert.equal(choose.disabled, false);
+  await choose.fire('click');
+  await choosing;
+  await flush();
+  assert.equal(dialog.isConnected, false);
+  assert.deepEqual(values(), ['/work/demo', '/srv/demo']);
+  assert.equal(ui.visible('policy-unsaved'), true);
+  assert.equal(ui.elements.get('save-policy').disabled, false);
+});
+
+test('workspace Browse opens at home for an unusable saved path and dismissing preserves the policy', async () => {
+  for (const [draft, attempted, dismissal] of [
+    ['~/work', [], 'Cancel'],
+    ['work', [], 'Escape'],
+    ['/work/missing', ['/api/folders?path=%2Fwork%2Fmissing'], '✕'],
+  ]) {
+    const ui = await browser((request) => {
+      if (request.path === '/api/policy') {
+        return [200, policyRead({ ...emptyPolicy, workspace_roots: [draft] })];
+      }
+      if (attempted.includes(request.path)) return [404, { error: 'directory does not exist' }];
+      if (request.path === '/api/folders') {
+        return [200, { path: '/work', parent: '/', directories: [], truncated: false }];
+      }
+      return navReply(request);
+    });
+    await flush();
+    await ui.select('folders');
+    await flush();
+    const roots = ui.elements.get('roots');
+    const browse = findButton(roots, 'Browse…');
+    assert.ok(browse);
+    const choosing = browse.fire('click');
+    await flush();
+    const [dialog] = document.body.all('dialog');
+    assert.ok(dialog);
+    assert.equal(dialog.all('input')[0].value, '/work');
+    assert.deepEqual(ui.requests.map(({ path }) => path).filter((path) => path.startsWith('/api/folders')),
+      [...attempted, '/api/folders']);
+    if (dismissal === 'Escape') {
+      await dialog.fire('keydown', { key: 'Escape', stopPropagation() {}, preventDefault() {} });
+    } else {
+      await findButton(dialog, dismissal).fire('click');
+    }
+    await choosing;
+    assert.equal(dialog.isConnected, false);
+    assert.equal(roots.all('input')[0].value, draft);
+    assert.equal(ui.visible('policy-unsaved'), false);
+  }
 });
 
 test('legacy settings/mcp and settings/folders keys open the main-nav pages', async () => {
@@ -1528,9 +1850,18 @@ test('unsaved policy edits move freely between folders, MCP, and Settings policy
 
 test('every Child page shares one centred width and the overview keeps no private width', () => {
   const css = asset('style.css');
-  assert.match(css, /^\.child \.page \{ width: 100%; max-width: 880px; margin-inline: auto; \}$/m);
+  assert.match(css, /^\.child \.page \{ width: 100%; max-width: 1280px; margin-inline: auto; \}$/m);
   assert.doesNotMatch(css, /#overview \{[^}]*max-width/);
   assert.doesNotMatch(css, /^#(?:settings|providers|folders|mcp)\s*\{[^}]*max-width/m);
+  assert.match(css, /^\.child \.main \{ max-width: calc\(1280px \+ 64px\); \}$/m);
+});
+
+test('the Child MCP list scrolls in its own column with a sticky search on desktop only', () => {
+  const css = asset('style.css');
+  const desktop = css.match(/@media \(min-width: 960px\) \{([\s\S]*?)^\}/m)?.[1] ?? '';
+  assert.match(desktop, /#mcp-list \{[^}]*overflow-y: auto;/);
+  assert.match(desktop, /\.mcp-list > \.entity-list-search \{[^}]*position: sticky;/);
+  assert.doesNotMatch(css.replace(desktop, ''), /\.mcp-list > \.entity-list-search \{[^}]*position: sticky;/);
 });
 
 test('sidebar foot truncates the connection text inside the sidebar and keeps the full text in a title', async () => {
@@ -1552,6 +1883,7 @@ test('sidebar foot truncates the connection text inside the sidebar and keeps th
 });
 
 test("desktop Providers keeps its header and messages outside the pane scroll areas", () => {
+  assert.match(asset('style.css'), /^\.providers-layout \{[^}]*grid-template-columns: minmax\(0, 220px\) minmax\(0, 1fr\);/m);
   const desktop = asset('style.css').match(/@media \(min-width: 960px\) \{([\s\S]*?)^\}/m)?.[1] ?? '';
   assert.match(desktop, /\.child \.main:has\(> #providers:not\(\[hidden\]\)\)\s*\{[^}]*height: 100dvh;[^}]*overflow: hidden;/);
   assert.match(desktop, /#providers\s*\{[^}]*display: flex;[^}]*flex-direction: column;/);

@@ -1,11 +1,15 @@
 import { text } from '../text.js';
 import { byId, button, confirmAction, field, message } from '../view.js';
+import { el } from '../console/core/dom.js';
+import { childFolderLoader } from '../folders.js';
 import { api, closed, operate } from '../session.js';
 import { activePage, selectPage } from '../nav.js';
 import { card } from '../console/components/card.js';
+import { folderDialogButton } from '../console/components/folder-dialog.js';
 import { kvEditor } from '../console/components/kv-editor.js';
 import { listEditor } from '../console/components/list-editor.js';
 import { emptyState } from '../console/components/states.js';
+import { propertyRows } from '../console/components/settings-parts.js';
 
 let onPolicyChange;
 export function observePolicy(callback) {
@@ -28,11 +32,22 @@ const policyEdits = (() => {
 export const isPolicyDirty = policyEdits.isDirty;
 let roots;
 
-function policyList(value, itemLabel, addLabel, { required = false, mono = true, emptyText = '' } = {}) {
+function policyList(value, itemLabel, addLabel, { required = false, mono = true, emptyText = '', renderInput } = {}) {
   return listEditor({
     value, itemLabel, addLabel, required, mono, keepEmpty: true,
-    placeholder: itemLabel, emptyText, removeLabel: text.remove,
+    placeholder: itemLabel, emptyText, removeLabel: text.remove, renderInput,
   });
+}
+
+function workspacePathInput(input, position) {
+  const browse = folderDialogButton(input, {
+    where: text.browseThisMachine, loader: childFolderLoader(), startLabel: text.folderHome,
+    buttonLabel: text.browse, accessibleLabel: text.browseWorkspaceFolder(position),
+  });
+  return {
+    node: browse.node,
+    setPosition: (number) => browse.button.setAttribute('aria-label', text.browseWorkspaceFolder(number)),
+  };
 }
 
 async function confirmPolicyDiscard() {
@@ -66,18 +81,147 @@ function listRow(container, fields, className = 'input-row') {
   return row;
 }
 
+// Local entries are editor fieldsets in the policy form; hidden ones still read. Host offers are read-only and
+// approved from their own editor. The list selects one entry at a time: a local editor or a host offer's name.
+let mcpEditors = [];
+let hostMcp = { enabled: false, catalog: null, approved: {} };
+let selectedMcp = null;
+
+const mcpLabel = (name) => name || text.mcp;
+const hostOffers = () => (hostMcp.enabled ? hostMcp.catalog.offers : []);
+const hostApproved = (offer) => Object.hasOwn(hostMcp.approved, offer.name) && hostMcp.approved[offer.name] === offer.version;
+
+function mcpListButton(label, key, aside = null) {
+  const node = el('button', {
+    type: 'button', class: 'mcp-list-button', 'aria-current': selectedMcp === key ? 'true' : null,
+    onclick: () => selectMcp(key),
+  }, el('span', { class: 'mcp-list-name' }, label), aside);
+  node.mcpKey = key;
+  return node;
+}
+
+function mcpGroup(heading, items, emptyLine) {
+  const group = el('section', { class: 'mcp-list-group' }, el('h3', { class: 'mcp-list-heading' }, heading));
+  if (items.length) group.append(...items);
+  else if (emptyLine) group.append(emptyState(emptyLine));
+  return group;
+}
+
+function renderMcpList() {
+  const query = byId('mcp-search').value.trim().toLowerCase();
+  const shown = (name) => name.toLowerCase().includes(query);
+  // Rebuilding replaces the rows, so the row that had focus is focused again by its key.
+  const active = document.activeElement;
+  const refocus = active && Object.hasOwn(active, 'mcpKey') ? active.mcpKey : undefined;
+  const buttons = [];
+  const row = (label, key, aside) => {
+    const node = mcpListButton(label, key, aside);
+    buttons.push(node);
+    return node;
+  };
+  const local = mcpEditors
+    .map((editor) => [editor, mcpLabel(editor.nameInput.value)])
+    .filter(([, label]) => shown(label))
+    .map(([editor, label]) => row(label, editor));
+  const groups = [mcpGroup(text.mcpOnChild, local, mcpEditors.length ? null : text.noMcp)];
+  if (hostMcp.enabled) {
+    const offers = hostOffers().filter((offer) => shown(offer.name)).map((offer) => row(
+      offer.name, offer.name,
+      el('span', { class: 'hint' }, hostApproved(offer) ? text.hostMcpApprovedStatus : text.hostMcpNeedsApproval),
+    ));
+    groups.push(mcpGroup(text.mcpFromHost, offers, hostOffers().length ? null : text.hostMcpEmpty));
+  }
+  byId('mcp-groups').replaceChildren(...groups);
+  if (refocus !== undefined) buttons.find((node) => node.mcpKey === refocus)?.focus({ preventScroll: true });
+}
+
+function selectMcp(key) {
+  selectedMcp = key;
+  for (const editor of mcpEditors) editor.hidden = editor !== key;
+  renderHostOffer(typeof key === 'string' ? hostOffers().find(({ name }) => name === key) : undefined);
+  renderMcpList();
+}
+
+// Keep the current selection when it still exists; otherwise take the first local entry, then the first offer.
+function ensureMcpSelection() {
+  const names = hostOffers().map(({ name }) => name);
+  const kept = mcpEditors.includes(selectedMcp) || names.includes(selectedMcp);
+  selectMcp(kept ? selectedMcp : (mcpEditors[0] ?? names[0] ?? null));
+}
+
+function renderHostOffer(offer) {
+  const panel = byId('host-mcp-offers');
+  panel.hidden = !offer;
+  panel.replaceChildren();
+  if (!offer) return;
+  const { fingerprint } = hostMcp.catalog;
+  const approved = hostApproved(offer);
+  const versionChanged = Object.hasOwn(hostMcp.approved, offer.name) && !approved;
+  const runLines = [
+    offer.command ? text.hostMcpCommand(offer.command) : '',
+    offer.args?.length ? text.hostMcpArgs(offer.args) : '',
+    offer.cwd ? text.hostMcpCwd(offer.cwd) : '',
+  ].filter(Boolean);
+  const runs = el('div', { class: 'host-mcp-runs' }, runLines.map((line) => el('p', { class: 'hint' }, line)));
+  const envNames = offer.env_names?.length ? text.hostMcpEnvNames(offer.env_names) : '';
+  const envControl = el('span', { class: 'mono' }, envNames);
+  let tools = text.hostMcpToolsUpstream;
+  if (offer.name === 'kotoyose') tools = text.hostMcpDelegates(offer.tools);
+  else if (offer.all_tools) tools = text.hostMcpAllTools;
+  else if (offer.tools.length) tools = text.hostMcpTools(offer.tools);
+  const action = button(approved ? text.hostMcpRevoke : text.hostMcpApprove, () => operate('host-mcp-message', action, async () => {
+    await api('host-mcp', { fingerprint, name: offer.name, version: offer.version, approve: !approved });
+    await loadHostMcp();
+    message('host-mcp-message', approved ? text.hostMcpRevoked : text.hostMcpApproved);
+  }));
+  const status = el('div', { class: 'host-mcp-status' },
+    el('span', {}, approved ? text.hostMcpApprovedStatus : text.hostMcpNeedsApproval),
+    versionChanged ? el('span', { class: 'hint' }, text.hostMcpVersionChanged) : null,
+    action);
+  const rows = propertyRows([
+    { label: text.hostMcpOfferedBy, control: el('span', { class: 'mono' }, fingerprint) },
+    { label: text.version, control: el('span', { class: 'mono' }, offer.version) },
+    { label: text.runs, control: runs },
+    { label: text.tools, control: el('span', {}, tools) },
+    { label: text.environment, control: envControl },
+    { label: text.status, control: status },
+  ]);
+  rows.setRowHidden(runs, runLines.length === 0);
+  rows.setRowHidden(envControl, !envNames);
+  panel.append(
+    el('h2', { class: 'card-title' }, offer.name),
+    el('p', { class: 'hint' }, text.hostMcpScope),
+    offer.description ? el('p', { class: 'hint' }, offer.description) : null,
+    rows,
+  );
+}
+
+function removeMcp(editor) {
+  const index = mcpEditors.indexOf(editor);
+  mcpEditors.splice(index, 1);
+  editor.remove();
+  if (selectedMcp === editor) selectedMcp = mcpEditors[index] ?? mcpEditors[index - 1];
+  ensureMcpSelection();
+  policyEdits.markDirty();
+}
+
 function addMcp(name = '', entry = { args: [] }) {
-  const card = document.createElement('fieldset');
-  card.className = 'card card-body mcp-entry';
-  const legend = document.createElement('legend');
-  legend.className = 'row-title';
-  legend.textContent = name || text.mcp;
+  const editor = document.createElement('fieldset');
+  editor.className = 'mcp-entry';
+  editor.hidden = true;
+  const heading = el('h2', { class: 'card-title' }, mcpLabel(name));
   const nameField = field(text.name, name, { required: true });
-  nameField.input.addEventListener('input', () => { legend.textContent = nameField.input.value || text.mcp; });
+  nameField.input.setAttribute('aria-label', text.name);
   nameField.input.pattern = String.raw`[A-Za-z0-9_.\-]{1,64}`;
   nameField.input.title = text.mcpNameHint;
-  const command = field(text.command, entry.command, { required: true, mono: true });
+  nameField.input.addEventListener('input', () => {
+    heading.textContent = mcpLabel(nameField.input.value);
+    renderMcpList();
+  });
   const description = field(text.description, entry.description || '');
+  description.input.setAttribute('aria-label', text.description);
+  const command = field(text.command, entry.command, { required: true, mono: true });
+  command.input.setAttribute('aria-label', text.command);
   const args = policyList(entry.args, text.argument, text.addArgument, { mono: false });
   const env = kvEditor({
     value: entry.env, keyLabel: text.variableName, addLabel: text.addVariable,
@@ -86,22 +230,37 @@ function addMcp(name = '', entry = { args: [] }) {
       removeLabel: text.remove, duplicateError: text.duplicateMcpVariable,
     },
   });
-  card.append(legend, nameField.label, description.label, command.label, args.node, env.node);
-  listRow(byId('mcp'), [card], 'mcp-item');
-  card.readEntry = () => [nameField.input.value, {
+  editor.append(heading, propertyRows([
+    { label: text.name, control: nameField.input },
+    { label: text.description, control: description.input },
+    { label: text.command, control: command.input },
+    { label: text.arguments, control: args.node },
+    { label: text.environment, control: env.node },
+  ]), el('div', { class: 'form-actions' }, button(text.remove, () => removeMcp(editor))));
+  editor.nameInput = nameField.input;
+  editor.readEntry = () => [nameField.input.value, {
     ...entry,
     command: command.input.value,
     description: description.input.value || null,
     args: args.read(),
     env: env.read(),
   }];
-  return nameField.input;
+  byId('mcp').append(editor);
+  mcpEditors.push(editor);
+  return editor;
+}
+
+// The policy fieldset and the MCP editors follow the policy state; the list, search and host offers do not.
+function setPolicyEditable(editable) {
+  byId('policy-inputs').disabled = !editable;
+  byId('mcp-inputs').disabled = !editable;
+  byId('add-mcp').disabled = !editable;
 }
 
 export async function editPolicy(task) {
   if (policyBusy) return;
   policyBusy = true;
-  byId('policy-inputs').disabled = true;
+  setPolicyEditable(false);
   byId('reload-policy').disabled = true;
   renderPolicyActions();
   onPolicyChange();
@@ -110,7 +269,7 @@ export async function editPolicy(task) {
   } finally {
     policyBusy = false;
     if (!closed) {
-      byId('policy-inputs').disabled = !revision;
+      setPolicyEditable(Boolean(revision));
       byId('reload-policy').disabled = false;
       renderPolicyActions();
       onPolicyChange();
@@ -177,11 +336,14 @@ export async function loadPolicy() {
 
 function renderPolicy(policy) {
   roots = policyList(policy.workspace_roots, text.absolutePath, text.addWorkspaceFolder, {
-    required: true, emptyText: text.noWorkspaceFolders,
+    required: true, emptyText: text.noWorkspaceFolders, renderInput: workspacePathInput,
   });
   byId('roots').replaceChildren(roots.node);
-  for (const id of ['mcp', 'local-llm']) byId(id).replaceChildren();
+  byId('mcp').replaceChildren();
+  mcpEditors = [];
   for (const [name, entry] of Object.entries(policy.mcp)) addMcp(name, entry || undefined);
+  ensureMcpSelection();
+  byId('local-llm').replaceChildren();
   for (const [name, entry] of Object.entries(policy.local_llm ?? {})) addLocalLlm(name, entry);
   byId('codex-sandbox').value = policy.codex_sandbox_max ?? 'workspace-write';
   renderSessionImportSources(policy.session_import_sources);
@@ -231,43 +393,8 @@ export async function savePolicy(policy) {
 export async function loadHostMcp() {
   const { enabled, catalog, approved } = await api('host-mcp');
   if (closed) return;
-  byId('host-mcp-card').hidden = !enabled;
-  if (!enabled) return;
-  const offers = byId('host-mcp-offers');
-  offers.replaceChildren();
-  if (catalog.offers.length === 0) {
-    offers.append(emptyState(text.hostMcpEmpty));
-  }
-  for (const offer of catalog.offers) {
-    const row = document.createElement('div');
-    row.className = 'form';
-    const title = document.createElement('strong');
-    title.textContent = offer.name;
-    const details = document.createElement('p');
-    details.className = 'hint host-mcp-details';
-    let tools = text.hostMcpToolsUpstream;
-    if (offer.name === 'kotoyose') tools = text.hostMcpDelegates(offer.tools);
-    else if (offer.all_tools) tools = text.hostMcpAllTools;
-    else if (offer.tools.length) tools = text.hostMcpTools(offer.tools);
-    const versionChanged = Object.hasOwn(approved, offer.name) && approved[offer.name] !== offer.version;
-    details.textContent = [
-      offer.description, tools, offer.command ? text.hostMcpCommand(offer.command) : "",
-      offer.args && offer.args.length ? text.hostMcpArgs(offer.args) : "",
-      offer.cwd ? text.hostMcpCwd(offer.cwd) : "",
-      offer.env_names && offer.env_names.length ? text.hostMcpEnvNames(offer.env_names) : "",
-      versionChanged ? text.hostMcpVersionChanged : "",
-      text.hostMcpFingerprint(catalog.fingerprint), text.hostMcpVersion(offer.version),
-    ].filter(Boolean).join(' · ');
-    const isApproved = Object.hasOwn(approved, offer.name) && approved[offer.name] === offer.version;
-    const label = isApproved ? text.hostMcpRevoke : text.hostMcpApprove;
-    const action = button(label, () => operate('host-mcp-message', action, async () => {
-      await api('host-mcp', { fingerprint: catalog.fingerprint, name: offer.name, version: offer.version, approve: !isApproved });
-      await loadHostMcp();
-      message('host-mcp-message', isApproved ? text.hostMcpRevoked : text.hostMcpApproved);
-    }));
-    row.append(title, details, action);
-    offers.append(row);
-  }
+  hostMcp = { enabled, catalog, approved: approved ?? {} };
+  ensureMcpSelection();
 }
 
 byId('reload-policy').onclick = async () => {
@@ -279,8 +406,22 @@ byId('reload-policy').onclick = async () => {
 
 byId('policy-form').addEventListener('input', policyEdits.markDirty);
 byId('policy-form').addEventListener('change', policyEdits.markDirty);
+byId('mcp-search').placeholder = text.searchMcpPlaceholder;
+byId('mcp-search').addEventListener('input', (event) => {
+  // Searching is not a policy edit: stop the event before the policy form marks itself dirty.
+  event.stopPropagation();
+  renderMcpList();
+});
+byId('mcp-search').addEventListener('change', (event) => event.stopPropagation());
+// Enter in the search is an implicit submit of #policy-form; filtering must not save the policy.
+byId('mcp-search').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
+});
 byId('add-mcp').onclick = () => {
-  addMcp().focus();
+  byId('mcp-search').value = '';
+  const editor = addMcp();
+  selectMcp(editor);
+  editor.nameInput.focus();
   policyEdits.markDirty();
 };
 byId('add-local-llm').onclick = () => {
@@ -293,6 +434,9 @@ byId('policy-form').onsubmit = async (event) => {
   if (closed || policyBusy || !revision) return;
   const invalid = Array.from(byId('policy-form').elements).find((control) => control.willValidate && !control.validity.valid);
   if (invalid) {
+    // A hidden MCP editor cannot show its error, so select its entry first.
+    const owner = mcpEditors.find((editor) => editor.contains(invalid));
+    if (owner) selectMcp(owner);
     // Controls in other sections still belong to this form. Reveal the first error before focusing it.
     await selectPage(invalid.closest('[data-section]').dataset.section);
     if (!closed) invalid.reportValidity();

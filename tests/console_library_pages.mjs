@@ -1,6 +1,7 @@
 // Library pages (Prompts, Skills, MCPs): API paths, the managed / linked detail panel, the skill file list, and the
 // MCP editor (masked values and secret references round trip, Check results, moving plain values to Secrets).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -22,6 +23,7 @@ const { renderMcps, checkResult, directKeys, movableKeys, mcpFields } = await lo
 const { resetMcpStatusStore, relativeTime, staleNames, AUTO_CHECK_AFTER_MS } = await load("pages/mcps/status.js");
 const { renderToolsets } = await load("pages/toolsets/index.js");
 const { renderAliases } = await load("pages/aliases/index.js");
+const { aliasForm } = await load("pages/aliases/form.js");
 
 const original = { ...api };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -713,6 +715,27 @@ test("MCP list shows a state dot and short aside per row from the cached status,
   assert.equal(relativeTime("2026-01-01T00:00:00Z", Date.parse("2026-01-01T00:05:00Z")), "5 min ago");
 });
 
+test("the list search sticks to the top of the pane", async () => {
+  reset();
+  const fresh = { state: "connected", checked_at: new Date().toISOString() };
+  api.mcpStatus = async () => statusPayload({ local: fresh, remote: fresh });
+  const main = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  const pane = main.all("nav").find((node) => node.className === "entity-list-pane");
+  const search = pane.all("input").find((node) => node.getAttribute("type") === "search");
+  const checked = pane.all("span").find((node) => node.textContent.startsWith("Last checked"));
+  assert.ok(checked);
+  const header = search.parentNode;
+  assert.equal(header.parentNode, pane);
+  assert.ok(header.contains(checked));
+  const css = readFileSync(join(root, "css/base.css"), "utf8");
+  const rule = css.split("}").find((block) => block.includes(`.entity-list-pane > .${header.className}`));
+  assert.match(rule, /position:\s*sticky/);
+  assert.match(rule, /top:\s*0\s*;/);
+  assert.match(rule, /z-index:\s*1\s*;/);
+  assert.match(rule, /background:\s*var\(--bg\)/);
+});
+
 test("Check all and the selected server refresh call the API, show Checking while running, and update the chips", async () => {
   reset();
   const fresh = { state: "unreachable", checked_at: new Date().toISOString() };
@@ -1020,7 +1043,7 @@ test("toolset: the handoff fields sit inside Advanced after Skills reach it as",
   assert.ok(advanced.textContent.indexOf("Skills reach it as") < advanced.textContent.indexOf("When it hands work off"));
 });
 
-test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; Browse opens a folder popover", async () => {
+test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; Browse opens a folder dialog", async () => {
   reset();
   api.browse = async (path) => ({ current: path || "/work", parent: null, directories: [{ name: "api", path: "/work/api", is_dir: true }], files: [] });
   const config = {
@@ -1029,7 +1052,7 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
     prompts: {}, skills: {}, mcps: {}, pools: {},
     aliases: { plain: { connection: "claude-cli", model: "m", place: "local", cwd: "" } },
   };
-  const main = await mountLibraryPage(renderAliases, config, ["plain"], {
+  await mountLibraryPage(renderAliases, config, ["plain"], {
     places: [{ name: "home", on: "host" }], toolsets: [], surfaces: [], approval_modes: [], effort_steps: {},
   });
   const advanced = panel().all("details").find((node) => node.all("summary")[0]?.textContent === "Advanced");
@@ -1051,75 +1074,165 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
   const browse = button("Browse server paths for Working directory", runsOn);
   await browse.fire("click");
   await flush();
-  const dialog = runsOn.all("section").find((node) => node.getAttribute("role") === "dialog");
+  const dialog = document.body.querySelector("dialog");
   assert.ok(dialog, "the folder browser is a dialog");
   assert.equal(dialog.getAttribute("aria-label"), "Choose a folder");
-  assert.equal(dialog.hidden, false);
   assert.equal(browse.getAttribute("aria-expanded"), "true");
 
-  let mainKeydowns = 0;
-  main.addEventListener("keydown", () => { mainKeydowns++; });
-  // Escape reaches the document first (capture), as it does in a browser, wherever focus is.
-  await document.fire("keydown", { key: "Escape", target: dialog, preventDefault() {}, stopPropagation() { this.stopped = true; } });
-  assert.equal(dialog.hidden, true);
+  let outerKeydowns = 0;
+  const onKeydown = () => { outerKeydowns++; };
+  document.body.addEventListener("keydown", onKeydown);
+  const escape = {
+    key: "Escape", bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; },
+  };
+  await dialog.querySelector("input").fire("keydown", { ...escape, isComposing: true });
+  assert.equal(dialog.isConnected, true, "IME Escape keeps the dialog open");
+  await dialog.querySelector("input").fire("keydown", escape);
+  document.body.removeEventListener("keydown", onKeydown);
+  assert.equal(dialog.isConnected, false);
   assert.equal(browse.getAttribute("aria-expanded"), "false");
   assert.equal(document.activeElement, browse);
-  assert.equal(mainKeydowns, 0, "Escape does not reach the editor");
-
-  // With focus in the folder input, Escape still closes only the popover.
-  await browse.fire("click");
-  await flush();
-  assert.equal(dialog.hidden, false, "Browse… reopens the popover");
-  folder.focus();
-  await document.fire("keydown", { key: "Escape", target: folder, preventDefault() {}, stopPropagation() { this.stopped = true; } });
-  assert.equal(dialog.hidden, true, "Escape on the input closes the popover");
-  assert.equal(document.activeElement, browse);
-  assert.equal(mainKeydowns, 0, "Escape on the input does not reach the editor");
+  assert.equal(outerKeydowns, 0, "Escape does not reach the editor");
+  assert.equal(folder.value, "");
 
   await browse.fire("click");
   await flush();
-  await button("Choose this directory", dialog).fire("click");
+  const reopened = document.body.querySelector("dialog");
+  await button("Choose this folder", reopened).fire("click");
   assert.equal(folder.value, "/work");
-  assert.equal(dialog.hidden, true);
+  assert.equal(reopened.isConnected, false);
   assert.equal(document.activeElement, browse);
-
-  // A press outside the picker closes the popover.
-  await browse.fire("click");
-  await flush();
-  assert.equal(dialog.hidden, false);
-  await document.fire("pointerdown", { target: document.body });
-  assert.equal(dialog.hidden, true, "an outside press closes the popover");
-
-  // An IME's Escape (isComposing) belongs to the input and leaves the popover open.
-  await browse.fire("click");
-  await flush();
-  await document.fire("keydown", { key: "Escape", isComposing: true, target: folder, preventDefault() {}, stopPropagation() { this.stopped = true; } });
-  assert.equal(dialog.hidden, false, "IME Escape does not close the popover");
-
-  // Focus has left the picker (Tab on to a later control): Escape still closes the popover.
-  await document.fire("keydown", { key: "Escape", target: main, preventDefault() {}, stopPropagation() { this.stopped = true; } });
-  assert.equal(dialog.hidden, true, "Escape after focus left the picker closes the popover");
-  assert.equal(document.activeElement, browse);
-
-  // A confirm dialog or the tag editor opened over the editor keeps its own Escape; the popover stays open.
-  await browse.fire("click");
-  await flush();
-  const confirmLayer = document.createElement("div");
-  confirmLayer.setAttribute("role", "alertdialog");
-  const cancel = document.createElement("button");
-  confirmLayer.append(cancel);
-  document.body.append(confirmLayer);
-  await document.fire("keydown", { key: "Escape", target: cancel, preventDefault() {}, stopPropagation() { this.stopped = true; } });
-  assert.equal(dialog.hidden, false, "Escape inside a confirm dialog is left to that dialog");
-  const tagLayer = document.createElement("div");
-  tagLayer.classList.add("tag-chips");
-  const draft = document.createElement("input");
-  tagLayer.append(draft);
-  document.body.append(tagLayer);
-  await document.fire("keydown", { key: "Escape", target: draft, preventDefault() {}, stopPropagation() { this.stopped = true; } });
-  assert.equal(dialog.hidden, false, "Escape in the tag editor is left to the tag editor");
 });
 
+
+function mountAliasForm(value, options) {
+  const { sections, body } = aliasForm(value, options);
+  const form = el("form", {}, sections);
+  document.body.replaceChildren(form);
+  const [model, runsOn] = form.all("div").filter((node) => node.className === "inline-row");
+  return { body, model, runsOn };
+}
+
+const aliasCatalog = { models: [
+  { model_ref: "claude/claude-opus-5-5", model: "claude-opus-5-5", driver: "claude" },
+  { model_ref: "codex/gpt-6.2-sol", model: "gpt-6.2-sol", driver: "codex" },
+] };
+const aliasConnections = { connections: {
+  claude: { driver: "claude" }, another: { driver: "claude" }, codex: { driver: "codex" },
+} };
+const menuChoices = () => document.body.all("button").filter((node) => node.className === "btn search-option");
+const menuLabels = () => menuChoices().map((node) => node.all("span")[0].textContent);
+const pickOption = async (label) => {
+  const option = menuChoices().find((node) => node.all("span")[0].textContent === label);
+  assert.ok(option, `Missing picker option: ${label}`);
+  await option.fire("click");
+};
+
+test("Runs on child:<name> browses that child's home", async (t) => {
+  reset();
+  const childBrowse = t.mock.method(api, "childHomeFolders", async () => ({ path: "C:\\work", directories: [] }));
+  const hostBrowse = t.mock.method(api, "browse", async () => ({ current: "/work", directories: [] }));
+  const { body, runsOn } = mountAliasForm({ place: "child:win" }, { children: [{ name: "win" }] });
+  const browse = async (where) => {
+    await button("Browse…", runsOn).fire("click");
+    await flush();
+    const dialog = document.body.querySelector("dialog");
+    assert.ok(dialog.querySelector("header").textContent.includes(where));
+    await button("Cancel", dialog).fire("click");
+  };
+
+  await browse("on win (child)");
+  assert.deepEqual(childBrowse.mock.calls.map(({ arguments: args }) => args), [["win", null]]);
+  assert.equal(hostBrowse.mock.callCount(), 0);
+  await button("Place", runsOn).fire("click");
+  await pickOption("local");
+  await browse("on this machine");
+  assert.equal(hostBrowse.mock.callCount(), 1);
+  await button("Place", runsOn).fire("click");
+  await pickOption("child:win");
+  await browse("on win (child)");
+  assert.equal(childBrowse.mock.callCount(), 2);
+  assert.equal(hostBrowse.mock.callCount(), 1);
+  assert.equal(body().cwd, null, "Cancel leaves the working directory unchanged");
+});
+
+test("the model picker lists the connection driver's models", async () => {
+  const { body, model } = mountAliasForm({ connection: "claude" }, { config: aliasConnections, catalog: aliasCatalog });
+  assert.equal(button("Model", model).getAttribute("title"), "Other…");
+  await button("Model", model).fire("click");
+  assert.deepEqual(menuLabels(), ["Opus 5.5", "Other…"]);
+  await pickOption("Opus 5.5");
+  assert.equal(body().model, "claude-opus-5-5");
+  assert.equal(input("Model", model).hidden, true);
+  assert.equal(input("Model", model).getAttribute("required"), null);
+  await button("Connection", model).fire("click");
+  await pickOption("another");
+  assert.equal(body().model, "claude-opus-5-5");
+  assert.equal(button("Model", model).getAttribute("title"), "Opus 5.5");
+  await button("Connection", model).fire("click");
+  await pickOption("codex");
+  await button("Model", model).fire("click");
+  assert.deepEqual(menuLabels(), ["gpt-6.2-sol", "Other…"]);
+  await pickOption("gpt-6.2-sol");
+  assert.equal(body().model, "gpt-6.2-sol");
+  const saved = mountAliasForm({ connection: "claude", model: "claude-opus-5-5" }, {
+    config: aliasConnections, catalog: aliasCatalog,
+  });
+  assert.equal(button("Model", saved.model).getAttribute("title"), "Opus 5.5");
+});
+
+test("a new alias opens on the first offered model and lists each model once", async () => {
+  const catalog = { models: [...aliasCatalog.models, aliasCatalog.models[0]] };
+  const { body, model } = mountAliasForm({ connection: "claude" }, { config: aliasConnections, catalog, isNew: true });
+  assert.equal(button("Model", model).getAttribute("title"), "Opus 5.5");
+  assert.equal(body().model, "claude-opus-5-5");
+  await button("Model", model).fire("click");
+  assert.deepEqual(menuLabels(), ["Opus 5.5", "Other…"]);
+});
+
+test("a new alias follows the first offered model across connection changes until the user picks one", async () => {
+  const { body, model } = mountAliasForm({ connection: "claude" }, { config: aliasConnections, catalog: aliasCatalog, isNew: true });
+  await button("Connection", model).fire("click");
+  await pickOption("codex");
+  assert.equal(button("Model", model).getAttribute("title"), "gpt-6.2-sol");
+  assert.equal(body().model, "gpt-6.2-sol");
+  assert.equal(input("Model", model).value, "");
+  await button("Model", model).fire("click");
+  await pickOption("Other…");
+  await button("Connection", model).fire("click");
+  await pickOption("claude");
+  assert.equal(button("Model", model).getAttribute("title"), "Other…");
+});
+
+test("a saved model outside the catalog opens as Other… and saves unchanged", async () => {
+  const { body, model } = mountAliasForm({ connection: "claude", model: "my-model" }, {
+    config: aliasConnections, catalog: aliasCatalog,
+  });
+  assert.equal(button("Model", model).getAttribute("title"), "Other…");
+  const custom = input("Model", model);
+  assert.equal(custom.hidden, false);
+  assert.equal(custom.value, "my-model");
+  assert.equal(body().model, "my-model");
+  await type(custom, "  my-edited-model  ");
+  await button("Connection", model).fire("click");
+  await pickOption("codex");
+  assert.equal(button("Model", model).getAttribute("title"), "Other…");
+  assert.equal(custom.value, "  my-edited-model  ");
+  assert.equal(body().model, "my-edited-model");
+});
+
+test("no catalog model for the driver shows only the text input", async () => {
+  const { model } = mountAliasForm({ connection: "claude", model: "my-model" }, {
+    config: aliasConnections, catalog: { models: aliasCatalog.models.slice(0, 1) },
+  });
+  assert.equal(button("Model", model).hidden, false);
+  await button("Connection", model).fire("click");
+  await pickOption("codex");
+  assert.equal(model.all("button").some((node) => node.getAttribute("aria-label") === "Model" && !node.hidden), false);
+  const custom = input("Model", model);
+  assert.equal(custom.hidden, false);
+  assert.equal(custom.getAttribute("required"), "");
+});
 
 test("entityPage puts split extras after notices and before the panes", async () => {
   const { entityPage } = await load("components/entity-page.js");

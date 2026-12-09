@@ -5,26 +5,28 @@ import { tagColor } from "../../core/tag-view.js";
 import { checkbox, segmentedControl, selectInput, textInput } from "../../components/form.js";
 import { descriptionField, itemList, pickerButton, propertyRows } from "../../components/settings-parts.js";
 import { pathPicker } from "../../components/path-picker.js";
+import { childHomeFolderLoader } from "../../components/place-folder-loader.js";
 import { pathListEditor } from "../../components/path-list-editor.js";
 import { SKILLS_MODES, SKILLS_MODE_SHORT_LABELS } from "../../core/skills-modes.js";
 import { APPROVAL_NAMES } from "../chat/selection/selection-model.js";
 import { presetChoices } from "../library-components/component-model.js";
-import { effortLabel, findModel, modelChoices } from "../../components/model-label.js";
+import { effortLabel, findModel, modelChoices, modelLabel } from "../../components/model-label.js";
 import { ALIAS_FORMS, aliasFormOf, composeAliasBody, flatAliasBody } from "./alias-model.js";
 import { ALIAS_REFERENCES, aliasUses, referenceEntries } from "./uses.js";
 
 const FLAT = ["flat"];
 const COMPOSE = ["compose"];
 const BOTH = ["flat", "compose"];
+const OTHER_MODEL = { value: "__other__", label: "Other…" };
 const choices = (values) => values.map((value) => ({ value, label: value }));
 const change = (node) => node.dispatchEvent(new Event("change", { bubbles: true }));
 
-function inputControl(label, value, { number = false, required = false, nullable = true, placeholder = null } = {}) {
+function inputControl(label, value, { number = false, nullable = true, placeholder = null } = {}) {
   const input = textInput(value ?? "", {
     "aria-label": label,
     type: number ? "number" : "text", min: number ? 0 : null, placeholder,
   }, { mono: !number });
-  return { node: input, input, required, read: () => {
+  return { node: input, input, read: () => {
     const raw = input.value.trim();
     return !raw && nullable ? null : number ? Number(raw) : raw;
   } };
@@ -56,8 +58,47 @@ function modelChip(option, catalog) {
   return chip;
 }
 
+function flatModelControl(initial, connection, connections, models, onChange, preferFirst = false) {
+  const custom = inputControl("Model", "", { nullable: false });
+  const options = [];
+  // A new alias follows the first offered model until the user picks or types one.
+  let auto = preferFirst && !initial;
+  const pick = pickerButton({ label: "Model", value: OTHER_MODEL.value, options, onChange: (next) => { auto = false; onChange(next); } });
+  const node = el("div", { class: "inline-row" }, connection.node, pick, custom.node);
+  const isOther = () => pick.value === OTHER_MODEL.value;
+  const update = (selected = isOther() ? null : pick.value) => {
+    const driver = connections?.[connection.read()]?.driver;
+    const offered = driver ? [...new Map(models.filter((model) => model.driver === driver)
+      .map((model) => [model.model, { value: model.model, label: modelLabel(model) }])).values()] : [];
+    options.splice(0, options.length, ...offered, OTHER_MODEL);
+    if (auto) selected = offered[0]?.value ?? null;
+    const hasSelection = offered.some(({ value }) => value === selected);
+    if (selected && !hasSelection) custom.input.value = selected;
+    pick.setValue(hasSelection ? selected : OTHER_MODEL.value);
+    pick.hidden = offered.length === 0;
+  };
+  const show = (active) => {
+    const visible = active && isOther();
+    custom.input.hidden = !visible;
+    if (visible) custom.input.setAttribute("required", "");
+    else custom.input.removeAttribute("required");
+  };
+  custom.input.addEventListener("input", () => { auto = false; });
+  update(initial);
+  return { node, read: () => isOther() ? custom.read() : pick.value, update, show };
+}
+
+function workingDirectoryPicker(input, place) {
+  if (!place.startsWith("child:")) return pathPicker(input, { directories: true, where: "on this machine" });
+  const name = place.slice("child:".length);
+  const where = `on ${name} (child)`;
+  return pathPicker(input, {
+    directories: true, loader: childHomeFolderLoader(name), where, browseWhere: `folders ${where}`, recover: null,
+  });
+}
+
 /** Build the alias editor and read its PUT body in the active mode. */
-export function aliasForm(value, { config = {}, children = [], catalog = null, mcpStatus = null, tags = null } = {}) {
+export function aliasForm(value, { config = {}, children = [], catalog = null, mcpStatus = null, tags = null, isNew = false } = {}) {
   const compose = value.compose || {};
   const controls = [];
   let current = aliasFormOf(value);
@@ -93,11 +134,18 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
   const model = picker(COMPOSE, "model", "Model", compose.model ?? models[0]?.value ?? "", models,
     () => { effort.update(effortOptions(composeSteps()), ""); showForm(current); }, (option) => modelChip(option, catalog));
   const connection = picker(FLAT, "connection", "Connection", value.connection || connections[0] || "", choices(connections),
-    () => { reasoning.update(effortOptions(flatSteps())); showForm(current); });
-  const flatModel = text(FLAT, "model", "Model", value.model, { required: true, nullable: false });
+    () => { flatModel.update(); reasoning.update(effortOptions(flatSteps())); showForm(current); });
+  const flatModel = register(FLAT, "model", flatModelControl(value.model, connection, config.connections, catalog?.models || [],
+    () => showForm(current), isNew));
   const namedPlace = picker(COMPOSE, "named_place", "Named place", compose.place ?? places[0]?.value ?? "", places);
-  const place = picker(FLAT, "place", "Place", value.place || "local", choices(["local", "isolated", ...children.map(({ name }) => `child:${name}`)]));
+  const place = picker(FLAT, "place", "Place", value.place || "local", choices(["local", "isolated", ...children.map(({ name }) => `child:${name}`)]),
+    (next) => {
+      const updated = workingDirectoryPicker(cwd.input, next);
+      folder.replaceWith(updated);
+      folder = updated;
+    });
   const cwd = text(FLAT, "cwd", "Working directory", value.cwd, { placeholder: "Working directory" });
+  let folder = workingDirectoryPicker(cwd.input, place.read());
   const toolset = picker(COMPOSE, "toolset", "Toolset", compose.toolset ?? "", [{ value: "", label: "None" }, ...choices(toolsets)],
     () => { composeApproval.update(approvals(selectedToolset()?.approval)); updateUses(); });
 
@@ -165,11 +213,10 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
     row("Thinking", flatEffort, reasoning.node, () => flatSteps().length > 0 || !!reasoning.read()),
   ];
   const sections = [
-    row("Model", model), row("Model", flatModel, el("div", { class: "inline-row" }, connection.node, flatModel.node)),
+    row("Model", model), row("Model", flatModel),
     ...thinkingRows,
     row("Runs on", namedPlace),
-    row("Runs on", place, el("div", { class: "inline-row" }, place.node,
-      pathPicker(cwd.input, { directories: true, popover: true }))),
+    row("Runs on", place, el("div", { class: "inline-row" }, place.node, folder)),
     row("Approval", composePreset), row("Approval", flatPreset),
     propertyRows([{ label: "Tools from", control: formSwitch }]), row("Toolset", toolset),
     preview, ownLists,
@@ -181,14 +228,8 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
   ];
 
   function showForm(mode) {
-    for (const control of controls) {
-      const shown = control.modes.includes(mode);
-      control.node.hidden = !shown;
-      if (control.required) {
-        if (shown) control.input.setAttribute("required", "");
-        else control.input.removeAttribute("required");
-      }
-    }
+    for (const control of controls) control.node.hidden = !control.modes.includes(mode);
+    flatModel.show(mode === "flat");
     for (const { node, modes, visible } of rows) node.hidden = !modes.includes(mode) || !visible();
     preview.hidden = mode !== "compose";
     ownLists.hidden = mode !== "flat";

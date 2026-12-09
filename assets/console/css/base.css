@@ -230,12 +230,17 @@ a:hover { color: #6fd3c3; }
   align-items: start;
 }
 .entity-list-pane {
+  --bg: var(--page);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   overflow-x: hidden;
   padding-inline-end: 12px;
   border-inline-end: 1px solid var(--hairline);
+}
+.entity-list-search {
+  display: grid;
+  gap: 8px;
 }
 .entity-detail-pane { min-width: 0; }
 .detail-back { display: none; }
@@ -272,6 +277,13 @@ a:hover { color: #6fd3c3; }
     overflow-y: auto;
   }
   .entity-list-pane { align-content: start; }
+  .entity-list-pane > .entity-search,
+  .entity-list-pane > .entity-list-search {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--bg);
+  }
 }
 
 @media (width < 960px) {

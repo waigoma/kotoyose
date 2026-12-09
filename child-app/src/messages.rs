@@ -25,6 +25,9 @@ pub const SETTINGS_READ: &str = "Could not read app.json. Fix the file before sa
 pub const FILE_CONFLICT: &str =
     "The file changed while you were editing it. Reload it and try again.";
 pub const LOGS_LOAD: &str = "Could not load the logs.";
+pub const FOLDERS_HOME_UNAVAILABLE: &str = "User home is unavailable.";
+pub const FOLDERS_UNC_UNSUPPORTED: &str = "UNC paths are not supported.";
+pub const FOLDERS_TASK_FAILED: &str = "Folder listing task failed.";
 pub const WORK_ACTIVE: &str = "Work is active. Check its status and try again.";
 pub const APP_UNAVAILABLE: &str = "The app is unavailable.";
 #[cfg(windows)]

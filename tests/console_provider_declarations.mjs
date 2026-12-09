@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
+import { test } from "node:test";
 import { installFakeDom } from "./support/fake-dom.mjs";
 
 installFakeDom();
@@ -100,7 +101,20 @@ for (const node of [...main.all("input"), ...main.all("select"), ...main.all("te
   if (node.getAttribute("type") === "file") { assert.equal(node.hidden, true); continue; }
   if (node.tag === "textarea") assert.ok(hasClass(node, "input-mono") && hasClass(node, "textarea"));
 }
-for (const label of main.all("label")) assert.ok(hasClass(label.children[0], "field-label"));
+await test("declaration editor lays its fields out as property rows", async () => {
+  const builder = byClass(main, "decl-builder")[0];
+  assert.ok(byClass(builder, "prop-rows").length);
+  assert.equal(byClass(builder, "form-grid").length, 0);
+  const labels = byClass(builder, "prop-label");
+  for (const label of ["Driver", "Platform"]) assert.ok(labels.some((node) => node.textContent === label));
+  const member = labels.find((node) => node.textContent === "Archive member (tar.gz / zip)");
+  assert.equal(member.hidden, true);
+  input("format").value = "tar.gz";
+  await input("format").fire("change");
+  assert.equal(member.hidden, false);
+  input("format").value = "raw";
+  await input("format").fire("change");
+});
 assert.equal(main.all("fieldset").length, 0);
 input("id").value = "example-cli";
 input("display_name").value = "<b>Example</b>";

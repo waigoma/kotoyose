@@ -17,7 +17,7 @@ const { el } = await load("core/dom.js");
 const { entityPage, resetTagViews, SAVED } = await load("components/entity-page.js");
 beforeEach(resetTagViews);
 const { confirmDiscardChanges, destroyPeek, isPeekDirty } = await load("components/peek.js");
-const { pickerButton } = await load("components/settings-parts.js");
+const { pickerButton, propertyRows } = await load("components/settings-parts.js");
 const { NAV_GROUPS, renderSidebar } = await load("components/nav.js");
 const { renderModels } = await load("pages/models/index.js");
 const { renderToolsets } = await load("pages/toolsets/index.js");
@@ -25,6 +25,23 @@ const { renderPlaces } = await load("pages/places/index.js");
 const { renderAliases } = await load("pages/aliases/index.js");
 const { renderPrompts } = await load("pages/prompts/index.js");
 const { usageByRef } = await load("core/references.js");
+
+test("propertyRows shows a row hint under its control", () => {
+  const input = el("input");
+  const note = el("span", {}, "A node hint.");
+  const rows = propertyRows([
+    { label: "First", control: input, hint: "A string hint." },
+    { label: "Second", control: el("input"), hint: note },
+    { label: "Third", control: el("input") },
+  ]);
+  const [first, second, third] = withClass(rows, "prop-value");
+  assert.equal(first.children[0], input);
+  assert.equal(first.children[1].tag, "p");
+  assert.equal(first.children[1].className, "hint");
+  assert.equal(first.children[1].textContent, "A string hint.");
+  assert.equal(second.children[1].children[0], note);
+  assert.equal(third.children.length, 1);
+});
 
 test("provider panel heads show the product before the vendor", async () => {
   const { providerPanelHead } = await load("components/provider-badges.js");
@@ -196,6 +213,15 @@ test("models_page_lists_and_saves: the list shows each model and the PUT body is
   assert.deepEqual(refreshes, [{ notice: "Saved." }]);
 });
 
+test("model editor lays its fields out as property rows", async () => {
+  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"]);
+  assert.ok(withClass(panel(), "prop-rows").length);
+  const labels = withClass(panel(), "prop-label").map((node) => node.textContent);
+  for (const label of ["Label", "Context window", "Default effort", "Allowed efforts", "Input price", "Output price"]) {
+    assert.ok(labels.includes(label), label);
+  }
+});
+
 test("models page groups compact rows by product name in catalog order", async () => {
   const catalog = { ...componentCatalog, models: [
     { model_ref: "codex/gpt", label: "GPT", provider: "codex", model: "gpt", efforts: ["low", "high"], cost: 2 },
@@ -328,6 +354,20 @@ test("toolset_form_saves_its_fields", async () => {
   }]]);
 });
 
+test("place editor lays its fields out as property rows", async () => {
+  await mount(renderPlaces, { places: { demo: { on: "host", cwd: "/work" } } }, ["demo"], { children: [{ name: "win" }] });
+  assert.ok(withClass(panel(), "prop-rows").length);
+  const labels = withClass(panel(), "prop-label");
+  assert.deepEqual(labels.map((node) => node.textContent), ["Machine", "Isolation", "Working directory", "Roots"]);
+  const isolation = control("Isolation").parent;
+  for (const [machine, hidden] of [["child:win", true], ["host", false]]) {
+    control("Machine").value = machine;
+    await control("Machine").fire("change");
+    assert.equal(labels[1].hidden, hidden);
+    assert.equal(isolation.hidden, hidden);
+  }
+});
+
 test("place_form_child_hides_isolation: isolation is offered for the host only", async () => {
   const puts = [];
   api.putPlace = async (...args) => puts.push(args);
@@ -404,9 +444,10 @@ test("place roots: Browse… narrows a root through the place's folder API", asy
   assert.equal(buttonsNamed("Browse…").length, 1, "the host place can browse");
   buttonsNamed("Browse…")[0].click();
   await flush();
-  buttonsNamed("apiDirectory")[0].click();
+  const dialog = document.body.querySelector("dialog");
+  button("api", dialog).click();
   await flush();
-  button("Choose this directory").click();
+  button("Choose this folder", dialog).click();
   await flush();
   button("+ add").click();
   await submit();
@@ -435,27 +476,29 @@ test("place roots: the folder picker keeps the shared picker's keyboard, status 
   api.placeFolders = async (...args) => { await gate; return original(...args); };
   await browse.fire("click");
   assert.equal(browse.getAttribute("aria-expanded"), "true");
-  assert.match(panel().textContent, /Loading…/);
+  const dialog = document.body.querySelector("dialog");
+  assert.match(dialog.textContent, /Loading…/);
   pending();
   await flush();
-  assert.equal(document.activeElement, button("Choose this directory"), "focus moves into the list");
-  assert.match(panel().textContent, /truncated/i, "a truncated listing says so");
-  const section = panel().all("section")[0];
+  assert.equal(document.activeElement, dialog.querySelector("input"), "focus moves into the browser");
+  assert.match(dialog.textContent, /truncated/i, "a truncated listing says so");
+  const section = dialog.querySelector("section");
+  button("Roots", dialog).focus();
   await section.fire("keydown", keydown("ArrowDown"));
-  assert.equal(document.activeElement, buttonsNamed("apiDirectory")[0]);
+  assert.equal(document.activeElement, button("api", dialog));
   await section.fire("keydown", keydown("ArrowDown"));
-  assert.equal(document.activeElement, buttonsNamed("webDirectory")[0]);
-  await buttonsNamed("webDirectory")[0].fire("click");
-  await flush();
-  assert.match(panel().textContent, /This directory is empty\./);
-  await section.fire("keydown", keydown("Escape"));
-  assert.equal(section.hidden, true);
+  assert.equal(document.activeElement, button("web", dialog));
+  await button("web", dialog).fire("click");
+  assert.match(dialog.textContent, /No folders here\./);
+  await dialog.fire("keydown", keydown("Escape"));
+  assert.equal(dialog.isConnected, false);
   assert.equal(browse.getAttribute("aria-expanded"), "false");
   assert.equal(document.activeElement, browse);
   await browse.fire("click");
   await flush();
-  await browse.fire("click");
-  assert.equal(section.hidden, true, "Browse… toggles the panel");
+  const reopened = document.body.querySelector("dialog");
+  assert.notEqual(reopened, dialog);
+  await button("Cancel", reopened).fire("click");
   assert.ok(main.isConnected);
 });
 
@@ -667,7 +710,8 @@ const hiddenWithin = (node) => { for (let n = node; n; n = n.parent) if (n.hidde
 const formControls = () => ["input", "select", "textarea"].flatMap((tag) => panel().all(tag));
 
 test("alias_form_required_follows_the_mode: a hidden control is never required", async () => {
-  await mountAlias(aliasConfig, ["new"]);
+  // With no offered models a new alias opens on Other…, so the Model field is the one that is required.
+  await mountAlias(aliasConfig, ["new"], { catalog: { ...aliasCatalog, models: [] } });
   assert.notEqual(control("Model").getAttribute("required"), null, "Flat requires Model");
   button("A toolset").click();
   await flush();
@@ -682,7 +726,7 @@ test("alias_form_required_follows_the_mode: a hidden control is never required",
 test("alias_form_flat_compose_flat_keeps_typed_values and a new alias saves in Flat mode", async () => {
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
-  await mountAlias(aliasConfig, ["new"]);
+  await mountAlias(aliasConfig, ["new"], { catalog: { ...aliasCatalog, models: [] } });
   await type(control("Name"), "fresh");
   await type(control("Model"), "claude-x");
   await type(control("Description"), "Typed");
@@ -726,10 +770,13 @@ test("place roots: the folder picker is titled after the place's machine and the
   const config = { places: { "win-work": { on: "child:win", cwd: "C:/work", roots: ["C:/work"] } } };
   const catalog = { ...componentCatalog, places: [{ name: "win-work", on: "child:win", cwd: "C:/work", roots: ["C:/work"], browse: "child" }] };
   await mount(renderPlaces, config, ["win-work"], { catalog });
-  assert.ok(panel().all("section").some((node) => node.attributes["aria-label"] === "Folders on win"), "the picker names the Child");
-  assert.equal(buttonsNamed("Browse…")[0].getAttribute("aria-label"), "Browse folders on win for Root 1", "a Child's Browse names its machine");
-  assert.doesNotMatch(panel().textContent, /Server file browser/);
-  assert.match(panel().textContent, /Folders this place may use/);
+  const browse = button("Browse…");
+  assert.equal(browse.getAttribute("aria-label"), "Browse folders on win for Root 1", "a Child's Browse names its machine");
+  assert.doesNotMatch(panel().textContent, /Folders this place may use/, "the row label and hint name the roots");
+  await browse.fire("click");
+  const dialog = document.body.querySelector("dialog");
+  assert.equal(dialog.getAttribute("aria-label"), "Folders on win", "the dialog names the Child");
+  await button("Cancel", dialog).fire("click");
 });
 
 test("used by: a compose alias counts for prompts through its expanded flat view", () => {
@@ -1135,6 +1182,8 @@ test("model_editor_saves_both_prices_or_neither", async () => {
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { catalog });
   assert.equal(control("Input price").getAttribute("placeholder"), "2", "the price in effect shows through");
   assert.equal(control("Output price").getAttribute("placeholder"), "10");
+  assert.equal(panel().all("div").some((node) => node.getAttribute("aria-label") === "Price, USD per 1M tokens"), false, "the price is two top-level rows");
+  assert.match(panel().textContent, /USD per 1M tokens/);
   await type(control("Description"), "Keep the bundled price.");
   await submit();
   assert.equal(Object.hasOwn(puts[0][1], "price"), false);

@@ -387,6 +387,33 @@ test("creating a connection in the OpenAI-compatible API pane stores the OpenAI 
   assert.equal(location.hash, "#/providers/openai_compat/connection/openai-apikey");
 });
 
+test("connection editor lays its fields out as property rows", async () => {
+  rows = moreConnections;
+  await show("#/providers/claude/connection/claude-sub");
+  const grid = classes("prop-rows", "div", detail())[0];
+  assert.ok(grid);
+  const labels = classes("prop-label", "div", grid);
+  const values = classes("prop-value", "div", grid);
+  for (const label of ["Driver", "Authentication"]) assert.ok(labels.some((node) => node.textContent === label));
+  for (const [kind, secretHidden, pathsHidden] of [["subscription", true, false], ["api_key", false, true]]) {
+    await change(control("select", "Authentication"), kind);
+    for (const [label, hidden] of [["Secret name", secretHidden], ["Config directory", pathsHidden], ["Home directory", pathsHidden]]) {
+      const index = labels.findIndex((node) => node.textContent === label);
+      assert.equal(labels[index].hidden, hidden);
+      assert.equal(values[index].hidden, hidden);
+    }
+  }
+});
+
+test("the quota checkbox sits in a label so its text toggles it", async () => {
+  rows = moreConnections;
+  await show("#/providers/claude/connection/claude-sub");
+  const label = control("input", "Show quota on Dashboard").closest("label");
+  assert.ok(label);
+  assert.equal(label.className, "check");
+  assert.match(label.textContent, /Show quota on Dashboard/);
+});
+
 test("the inline API key editor selects shared Secrets or an environment variable", async () => {
   rows = moreConnections;
   api.secrets = async () => ({ secrets: [{ name: "team-key", set: true }, { name: "backup", set: false }] });

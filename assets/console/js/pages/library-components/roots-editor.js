@@ -34,6 +34,5 @@ export function rootsEditor({ place = null, browse = null, on = "host", value = 
     },
   });
   const note = !browsable && menu.note ? el("p", { class: "hint" }, menu.note) : null;
-  const heading = el("span", { class: "field-label" }, "Folders this place may use");
-  return { node: el("div", { class: "stack" }, heading, editor.node, note), read: editor.read };
+  return { node: el("div", { class: "stack" }, editor.node, note), read: editor.read };
 }

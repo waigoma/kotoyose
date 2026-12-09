@@ -46,7 +46,7 @@
 .page-head { margin-bottom: 8px; }
 p, pre, dl, dd { margin: 0; }
 p:empty, .row-sub:has(> [hidden]):not(:has(> :not([hidden]))) { display: none; }
-.host-mcp-details { overflow-wrap: anywhere; }
+#host-mcp-offers, .mcp-list { overflow-wrap: anywhere; }
 [role="status"], .exception { font-size: 12px; overflow-wrap: anywhere; }
 [role="status"]:not([data-error]) { color: var(--text-3); }
 .child [data-error] { color: var(--text); }
@@ -65,9 +65,46 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 fieldset:disabled > .card, fieldset:disabled > .form-actions { opacity: 0.6; }
 .input-row { align-items: end; }
 .input-row .field { flex: 1; }
-.mcp-entry { display: grid; gap: 12px; }
+.mcp-entry { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .mcp-item { display: grid; gap: 8px; justify-items: start; }
-.mcp-item > .mcp-entry { width: 100%; }
+.mcp-list {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  min-width: 0;
+  border-inline-end: 1px solid var(--hairline-soft);
+  padding-inline-end: 12px;
+}
+.mcp-list-group { display: grid; gap: 2px; }
+.mcp-list-heading {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  margin: 0 0 4px;
+}
+.mcp-list-button {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.mcp-list-button:hover { background: var(--card); }
+.mcp-list-button[aria-current="true"] { background: var(--raised); }
+.mcp-list-button .hint { flex: none; }
+.mcp-editors { min-width: 0; }
+.mcp-groups { display: grid; gap: 16px; }
+.host-mcp-status { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.host-mcp-runs { display: grid; gap: 4px; }
 #idle { width: 160px; max-width: 100%; }
 
 summary.card-head {
@@ -226,7 +263,7 @@ summary.card-head:focus-visible { outline-offset: -3px; }
   color: inherit;
   font: inherit;
 }
-#host-mcp-offers .empty-line { padding: 0; color: inherit; font: inherit; }
+#mcp-groups .empty-line { padding: 0; color: inherit; font: inherit; }
 #enrollment-reason .error-state { color: inherit; padding: 0; }
 #applying-policy .notice { display: contents; }
 #applying-policy .notice-text { font-size: 12px; color: var(--text-3); }
@@ -249,7 +286,7 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .child .settings-head:has(#policy-actions:not([hidden])) {
   position: sticky;
   top: 0;
-  z-index: 1;
+  z-index: 2;
   background: var(--page);
   margin-top: -12px;
   padding-block: 12px;
@@ -267,7 +304,8 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 }
 
 #overview { gap: 24px; }
-.child .page { width: 100%; max-width: 880px; margin-inline: auto; }
+.child .page { width: 100%; max-width: 1280px; margin-inline: auto; }
+.child .main { max-width: calc(1280px + 64px); }
 .overview-section { display: grid; gap: 8px; }
 #overview-login-problems:empty { display: none; }
 .overview-heading {
@@ -315,7 +353,7 @@ button.overview-provider-row:hover:enabled { background: var(--card); }
 .overview-facts dt { color: var(--text-2); }
 .providers-layout {
   display: grid;
-  grid-template-columns: minmax(0, 220px) minmax(0, 720px);
+  grid-template-columns: minmax(0, 220px) minmax(0, 1fr);
   align-items: start;
   gap: 24px;
 }
@@ -390,11 +428,23 @@ button.overview-provider-row:hover:enabled { background: var(--card); }
     overflow-y: auto;
   }
   #provider-list { align-content: start; }
+  #mcp-list {
+    min-height: 0;
+    max-height: calc(100dvh - 180px);
+    overflow-y: auto;
+  }
+  .mcp-list > .entity-list-search {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--page);
+  }
 }
 
 @media (max-width: 700px) {
   .providers-layout { grid-template-columns: minmax(0, 1fr); }
   #provider-list { border-inline-end: 0; padding-inline-end: 0; }
+  .mcp-list { border-inline-end: 0; padding-inline-end: 0; }
 }
 
 @media (max-width: 520px) {
