@@ -1,6 +1,7 @@
 // Alias property rows, shared fields and mode-specific controls.
 
 import { el } from "../../core/dom.js";
+import { effortStepsFor } from "../../core/model-catalog.js";
 import { tagColor } from "../../core/tag-view.js";
 import { checkbox, segmentedControl, selectInput, textInput } from "../../components/form.js";
 import { descriptionField, itemList, pickerButton, propertyRows } from "../../components/settings-parts.js";
@@ -150,10 +151,7 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
     () => { composeApproval.update(approvals(selectedToolset()?.approval)); updateUses(); });
 
   const effortOptions = (steps) => [{ value: "", label: "Default" }, ...steps.map((value) => ({ value, label: effortLabel(value) }))];
-  const composeSteps = () => {
-    const entry = findModel(catalog, model.read());
-    return catalog?.effort_steps?.[entry?.driver] ?? entry?.efforts ?? [];
-  };
+  const composeSteps = () => effortStepsFor(catalog, model.read());
   const flatSteps = () => catalog?.effort_steps?.[config.connections?.[connection.read()]?.driver] ?? [];
   const effort = segments("Thinking", compose.effort ?? "", effortOptions(composeSteps()));
   const reasoning = segments("Thinking", value.reasoning_effort || "", effortOptions(flatSteps()));

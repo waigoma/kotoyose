@@ -251,14 +251,19 @@ export function itemList({
     "aria-expanded": "false",
     onclick: () => {
       if (menu) return menu.close();
+      let lastRemove;
       menu = searchMenu({
         anchor: add, options: menuMode === "add" ? remaining() : options,
-        selected: values, multiple: menuMode === "toggle", onClose: () => { menu = null; },
+        selected: values, multiple: menuMode === "toggle",
+        onClose: () => {
+          menu = null;
+          if (add.disabled) lastRemove?.focus();
+        },
         onPick: (value) => {
           const index = values.indexOf(value);
           if (index < 0) values.push(value);
           else values.splice(index, 1);
-          edited();
+          lastRemove = edited().at(-1)?.remove;
         },
       });
     },

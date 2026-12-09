@@ -113,7 +113,7 @@ export async function renderModels(main, context) {
       const autoOption = cost.children[0];
       outputPrice.addEventListener("input", () => { autoOption.textContent = autoLabel(); });
       const description = descriptionField(value.description);
-      const effortFields = modelEffortFields(steps, value);
+      const effortFields = modelEffortFields(steps, value, isNew);
       const contextWindow = textInput(value.context_window ?? "", { "aria-label": "Context window", type: "number", min: 0 });
       const connectionOptions = entry?.connection_options ?? (entry?.connections ?? []).map(({ name }) => name);
       const connections = itemList({

@@ -252,6 +252,7 @@ test("model connection preferences add only remaining catalog options and save t
   assert.deepEqual(optionLabels(), ["standby"]);
   await menu.querySelector("button").click();
   assert.equal(menu.isConnected, false);
+  assert.equal(document.activeElement, add);
   assert.deepEqual(rows(), ["secondary", "standby"]);
   await button("Move secondary down", group).click();
   await submit();
@@ -270,10 +271,13 @@ test("a saved one-connection preference can add another provider-serving connect
   const puts = [];
   api.putModel = async (...args) => puts.push(args);
   await mount(renderModels, { models: { [ref]: { connections: ["primary"] } } }, [ref], { catalog });
-  await button("+ Add connection").click();
+  const add = button("+ Add connection");
+  await add.click();
   const menu = withClass(document.body, "search-menu")[0];
   assert.deepEqual(menu.all("button").map((option) => option.querySelector("span").textContent), ["secondary"]);
   await menu.querySelector("button").click();
+  assert.equal(add.disabled, true);
+  assert.equal(document.activeElement, button("Remove secondary"));
   await submit();
   assert.deepEqual(puts[0][1].connections, ["primary", "secondary"]);
 });
@@ -374,6 +378,19 @@ test("ACP model efforts appear in both Models editor controls and can be saved",
   await submit();
   assert.equal(puts[0][1].effort, "think");
   assert.deepEqual(puts[0][1].efforts, ["think"]);
+});
+
+test("the empty effort hint distinguishes an existing ACP model from a new model", async () => {
+  const ref = "agy/sample";
+  const catalog = { ...componentCatalog, models: [{
+    model_ref: ref, provider: "agy", driver: "acp", efforts: [], effort_options: [],
+  }] };
+  await mount(renderModels, {}, [ref], { catalog });
+  assert.equal(effortGroup("Allowed efforts").all("button").length, 0);
+  assert.match(panel().textContent, /The agent has not reported effort levels yet\./);
+
+  await mount(renderModels, {}, ["new"], { catalog });
+  assert.match(panel().textContent, /Choose the effort steps after the model is saved\./);
 });
 
 test("restoring an allowed effort leaves the model editor clean", async () => {
@@ -1597,16 +1614,22 @@ test("alias editor round-trips a compose alias with no approval", async () => {
   assert.deepEqual(writes[0][1].compose, aliasConfig.aliases.reviewer.compose);
 });
 
-test("alias thinking follows the model driver", async () => {
+test("alias thinking follows the model's offered efforts", async () => {
   const catalog = { ...aliasCatalog, models: [
-    { model_ref: "c/m", driver: "claude" }, { model_ref: "a/m", driver: "acp" },
-  ], effort_steps: { claude: ["low", "medium", "high", "xhigh", "max"] } };
+    { model_ref: "c/m", driver: "claude", efforts: ["low", "high"] },
+    { model_ref: "a/m", driver: "acp", efforts: ["quick", "think"] },
+    { model_ref: "a/no-efforts", driver: "acp", efforts: [] },
+  ], effort_steps: { claude: ["low", "medium", "high", "xhigh", "max"], acp: [] } };
   const compose = { model: "c/m", place: "home" };
   await mountAlias({ ...aliasConfig, aliases: { sample: { compose } } }, ["sample"], { catalog });
   const thinking = () => panel().all("div").find((node) => node.getAttribute("aria-label") === "Thinking" && !hiddenWithin(node));
-  assert.deepEqual(thinking().all("button").map((node) => node.textContent.toLowerCase()), ["default", "low", "medium", "high", "xhigh", "max"]);
+  const choices = () => thinking().all("button").map((node) => node.textContent.toLowerCase());
   await mountAlias({ ...aliasConfig, aliases: { sample: { compose: { ...compose, model: "a/m" } } } }, ["sample"], { catalog });
+  assert.deepEqual(choices(), ["default", "quick", "think"]);
+  await mountAlias({ ...aliasConfig, aliases: { sample: { compose: { ...compose, model: "a/no-efforts" } } } }, ["sample"], { catalog });
   assert.equal(thinking(), undefined);
+  await mountAlias({ ...aliasConfig, aliases: { sample: { compose } } }, ["sample"], { catalog });
+  assert.deepEqual(choices(), ["default", "low", "high"]);
 });
 
 test("changing a compose alias to a combo clears its effort", async () => {
