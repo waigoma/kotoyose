@@ -139,6 +139,7 @@ function renderMcpList() {
 function renderMcpPlaceholder() {
   const empty = !mcpEditors.length && !hostOffers().length;
   byId('mcp-placeholder').hidden = selectedMcp !== null;
+  // mcpSelect is defensive: ensureMcpSelection normally selects an entry whenever one exists.
   byId('mcp-placeholder-text').textContent = empty ? text.mcpNone : text.mcpSelect;
   byId('add-mcp-empty').hidden = !empty;
 }
@@ -197,10 +198,11 @@ function renderHostOffer(offer) {
   ]);
   rows.setRowHidden(runs, runLines.length === 0);
   rows.setRowHidden(envControl, !envNames);
+  // Native append() would render a null child as the text "null".
   panel.append(
     el('h2', { class: 'card-title' }, offer.name),
     el('p', { class: 'hint' }, text.hostMcpScope),
-    offer.description ? el('p', { class: 'hint' }, offer.description) : null,
+    ...(offer.description ? [el('p', { class: 'hint' }, offer.description)] : []),
     rows,
   );
 }

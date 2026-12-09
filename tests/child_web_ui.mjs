@@ -724,9 +724,14 @@ test('the MCP editor pane shows a hint and a create action while nothing exists'
   ui.elements.get('add-mcp-empty').onclick();
   assert.equal(mcpEntries(ui).length, 1);
   assert.equal(ui.visible('mcp-placeholder'), false);
+  for (const page of ['folders', 'settings/sandbox']) {
+    await ui.select(page);
+    await flush();
+    assert.equal(ui.visible('add-mcp'), false, page);
+  }
 });
 
-test('the MCP editor pane asks for a selection once entries exist but none is selected', async () => {
+test('the MCP editor pane returns to the empty hint after the last entry is removed', async () => {
   const ui = await mcpFixture({ policy: { ...emptyPolicy, mcp: { alpha: { command: 'node', args: [], env: {} } } } });
   assert.equal(ui.visible('mcp-placeholder'), false);
   await mcpEditor(ui).all('button').filter((node) => node.textContent === 'Remove').at(-1).fire('click');
@@ -835,6 +840,20 @@ test('a host offer editor shows its status and Approve posts the reviewed versio
   assert.deepEqual(posts, [{ fingerprint, name: 'search', version, approve: true }]);
   assert.match(ui.elements.get('host-mcp-offers').textContent, /approved/);
   assert.equal(ui.elements.get('host-mcp-offers').all('button')[0].textContent, 'Revoke approval');
+});
+
+test('a host offer without a description renders no stray text', async () => {
+  const ui = await browser(({ path }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [200, policyRead()];
+    return [200, { enabled: true, approved: {}, catalog: { fingerprint: 'a'.repeat(64), offers: [{ name: 'search', description: '', tools: [], version: 'b'.repeat(64) }] } }];
+  });
+  await flush();
+  await ui.select('mcp');
+  await flush();
+  assert.doesNotMatch(ui.elements.get('host-mcp-offers').textContent, /null/);
 });
 
 test('local MCP editor inputs carry their field names and each editor has a heading', async () => {
