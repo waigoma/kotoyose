@@ -2,7 +2,7 @@ use crate::{
     approval::alias_ceiling,
     config::valid_slug,
     policy::{normalize_path, validate_placement},
-    resolve::{effective_preset, is_combo_name},
+    resolve::{effective_preset, is_combo_name, provider_key},
     *,
 };
 use std::collections::BTreeSet;
@@ -37,9 +37,21 @@ pub(crate) fn warnings(config: &ConfigV2) -> Vec<String> {
             matches!(connection.driver, Driver::Claude | Driver::Codex | Driver::Acp)
                 && matches!(connection.auth, AuthConfig::Subscription { config_dir: None, home: None })
                 && (connection.on == Placement::Isolated || isolated_connections.contains(name.as_str()))
+                && !has_setup_token(config, name, connection)
         })
         .map(|(name, _)| format!("connection '{name}' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (see the usage guide)"))
         .collect()
+}
+
+/// Claude の setup-token が保存済みなら、config_dir がなくても隔離実行できる (execution_secrets と同じ参照)。
+fn has_setup_token(config: &ConfigV2, name: &str, connection: &Connection) -> bool {
+    connection.driver == Driver::Claude
+        && provider_key(connection) == "claude"
+        && config
+            .settings
+            .get("migration_v1_subscription_secrets")
+            .and_then(|entries| entries.get(name))
+            .is_some_and(|entry| entry.as_str().is_some())
 }
 
 pub(crate) fn validate(config: &ConfigV2) -> Result<(), DomainError> {
@@ -374,11 +386,14 @@ pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> 
             }
         })?;
         let steps = approval::effort_steps(driver);
-        if over
-            .effort
-            .iter()
-            .chain(&over.efforts)
-            .any(|effort| !steps.contains(&effort.as_str()))
+        // 段階を持たない driver (ACP) は agent が段階を報告するので、ここでは絞らない。
+        // 報告された段階で検査すると、agent 側が段階を変えたときに既存の設定が読めなくなる。
+        if !steps.is_empty()
+            && over
+                .effort
+                .iter()
+                .chain(&over.efforts)
+                .any(|effort| !steps.contains(&effort.as_str()))
         {
             return Err(invalid("model effort must be in driver steps"));
         }
@@ -534,5 +549,76 @@ aliases:
                 "connection '{name}' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (see the usage guide)"
             ))
         );
+    }
+
+    fn warning_for(name: &str) -> String {
+        format!(
+            "connection '{name}' runs isolated with subscription auth but has no config_dir; log in with the official CLI into a Kotoyose-only config_dir (see the usage guide)"
+        )
+    }
+
+    #[test]
+    fn claude_setup_token_connection_does_not_warn() {
+        let config: ConfigV2 = serde_yaml_ng::from_str(
+            r#"
+version: 2
+connections:
+  setup: {driver: claude, on: isolated, auth: {kind: subscription}}
+settings:
+  migration_v1_subscription_secrets:
+    setup: "env:CLAUDE_SETUP_TOKEN"
+"#,
+        )
+        .unwrap();
+        assert!(config.warnings().is_empty());
+    }
+
+    #[test]
+    fn non_claude_driver_with_claude_provider_still_warns() {
+        let config: ConfigV2 = serde_yaml_ng::from_str(
+            r#"
+version: 2
+connections:
+  relay: {driver: acp, provider: claude, on: isolated, auth: {kind: subscription}}
+settings:
+  migration_v1_subscription_secrets:
+    relay: "secret:claude-token"
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.warnings(), [warning_for("relay")]);
+    }
+
+    #[test]
+    fn claude_without_setup_token_entry_still_warns() {
+        let config: ConfigV2 = serde_yaml_ng::from_str(
+            r#"
+version: 2
+connections:
+  bare: {driver: claude, on: isolated, auth: {kind: subscription}}
+  other: {driver: claude, on: isolated, auth: {kind: subscription}}
+settings:
+  migration_v1_subscription_secrets:
+    other: "secret:claude-token"
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.warnings(), [warning_for("bare")]);
+    }
+
+    #[test]
+    fn codex_with_setup_token_entry_still_warns() {
+        let config: ConfigV2 = serde_yaml_ng::from_str(
+            r#"
+version: 2
+connections:
+  codex-cli: {driver: codex, on: isolated, auth: {kind: subscription}}
+settings:
+  migration_v1_subscription_secrets:
+    codex-cli: "env:CODEX_TOKEN"
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.warnings(), [warning_for("codex-cli")]);
     }
 }

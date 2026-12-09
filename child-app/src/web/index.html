@@ -177,9 +177,13 @@
           <div>
             <h1 class="page-title" id="settings-title"></h1>
             <p class="page-sub" id="settings-lead"></p>
+            <p class="hint settings-hint" id="policy-hint" data-text="policyHint" hidden></p>
+            <p id="policy-message" role="status"></p>
           </div>
           <div class="actions" id="policy-actions" hidden>
             <span id="policy-unsaved" class="small" data-text="unsaved" role="status" hidden></span>
+            <button type="button" class="btn" id="reload-policy" data-text="reload"></button>
+            <button type="button" class="btn" id="add-mcp" data-text="addMcp" disabled hidden></button>
             <button type="submit" form="policy-form" id="save-policy" class="btn btn-primary" data-text="save" disabled></button>
           </div>
         </header>
@@ -306,15 +310,18 @@
               </section>
             </fieldset>
           <section data-section="mcp" class="form" hidden>
-            <div class="providers-layout">
+            <div class="mcp-layout">
               <nav id="mcp-list" class="mcp-list" data-aria="mcpServers">
                 <div class="entity-list-search">
                   <input id="mcp-search" class="input" type="search" spellcheck="false" data-aria="searchMcp">
                 </div>
                 <div id="mcp-groups" class="mcp-groups"></div>
-                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-mcp" data-text="addMcp" disabled></button></div>
               </nav>
               <div class="mcp-editors form">
+                <div id="mcp-placeholder" class="mcp-placeholder" hidden>
+                  <p id="mcp-placeholder-text" class="hint"></p>
+                  <button type="button" class="btn btn-sm" id="add-mcp-empty" data-text="addMcp" hidden></button>
+                </div>
                 <fieldset id="mcp-inputs" class="form" disabled>
                   <div id="mcp" class="form"></div>
                 </fieldset>
@@ -324,11 +331,6 @@
             </div>
           </section>
           </form>
-          <div class="actions">
-            <button type="button" class="btn btn-sm" id="reload-policy" data-text="reload"></button>
-            <p class="hint" data-text="policyHint"></p>
-          </div>
-          <p id="policy-message" role="status"></p>
         </div>
       </section>
     </main>

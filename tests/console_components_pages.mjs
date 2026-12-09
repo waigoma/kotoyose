@@ -222,6 +222,66 @@ test("model editor lays its fields out as property rows", async () => {
   }
 });
 
+test("model connection preferences add only remaining catalog options and save the chosen order", async () => {
+  const ref = "claude/sonnet";
+  const config = {
+    connections: { primary: {}, secondary: {}, standby: {}, agy: {} },
+    models: { [ref]: { connections: ["retired", "secondary"] } },
+  };
+  const catalog = { ...componentCatalog, models: [{
+    model_ref: ref, provider: "claude", connections: ["primary", "secondary", "standby"].map((name) => ({ name })),
+  }] };
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, config, [ref], { catalog });
+  const group = effortGroup("Preferred connections, in order");
+  const rows = () => withClass(group, "settings-item-row").map((row) => withClass(row, "mono")[0].textContent);
+  assert.deepEqual(rows(), ["retired", "secondary"]);
+  assert.match(panel().textContent, /Tried top to bottom on each place\. Empty uses the connections of the provider\./);
+  assert.equal(button("Move retired up", group).disabled, true);
+  assert.equal(button("Move secondary down", group).disabled, true);
+  await button("Move secondary up", group).click();
+  assert.deepEqual(rows(), ["secondary", "retired"]);
+  await button("Remove retired", group).click();
+  const add = button("+ Add connection", group);
+  await add.click();
+  const menu = withClass(document.body, "search-menu")[0];
+  const optionLabels = () => menu.all("button").map((option) => option.querySelector("span").textContent);
+  assert.deepEqual(optionLabels(), ["primary", "standby"]);
+  await type(menu.querySelector("input"), "stand");
+  assert.deepEqual(optionLabels(), ["standby"]);
+  await menu.querySelector("button").click();
+  assert.equal(menu.isConnected, false);
+  assert.equal(document.activeElement, add);
+  assert.deepEqual(rows(), ["secondary", "standby"]);
+  await button("Move secondary down", group).click();
+  await submit();
+  assert.deepEqual(puts[0][1].connections, ["standby", "secondary"]);
+  await button("Remove standby", group).click();
+  await button("Remove secondary", group).click();
+  await submit();
+  assert.deepEqual(puts[1][1].connections, []);
+});
+
+test("a saved one-connection preference can add another provider-serving connection", async () => {
+  const ref = "claude/sonnet";
+  const catalog = { ...componentCatalog, models: [{
+    model_ref: ref, provider: "claude", connections: [{ name: "primary" }], connection_options: ["secondary", "primary"],
+  }] };
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, { models: { [ref]: { connections: ["primary"] } } }, [ref], { catalog });
+  const add = button("+ Add connection");
+  await add.click();
+  const menu = withClass(document.body, "search-menu")[0];
+  assert.deepEqual(menu.all("button").map((option) => option.querySelector("span").textContent), ["secondary"]);
+  await menu.querySelector("button").click();
+  assert.equal(add.disabled, true);
+  assert.equal(document.activeElement, button("Remove secondary"));
+  await submit();
+  assert.deepEqual(puts[0][1].connections, ["primary", "secondary"]);
+});
+
 test("models page groups compact rows by product name in catalog order", async () => {
   const catalog = { ...componentCatalog, models: [
     { model_ref: "codex/gpt", label: "GPT", provider: "codex", model: "gpt", efforts: ["low", "high"], cost: 2 },
@@ -231,6 +291,7 @@ test("models page groups compact rows by product name in catalog order", async (
   ] };
   const main = await mount(renderModels, modelConfig, [], { catalog });
   assert.ok(main.classList.contains("main--split"));
+  assert.deepEqual(withClass(listPane(main), "sr-only").map((node) => node.textContent), ["Cost: 2 of 5", "Cost: 5 of 5"]);
   const list = listPane(main);
   assert.deepEqual(list.all("section").map((node) => node.getAttribute("aria-label")), ["Codex", "Claude Code"]);
   const rows = list.all("a");
@@ -273,27 +334,63 @@ test("model search matches visible labels and model references", async () => {
 const effortGroup = (label) => panel().all("div").find((node) =>
   node.getAttribute("role") === "group" && node.getAttribute("aria-label") === label);
 
-test("model effort buttons save the provider default and toggle allowed steps", async () => {
+test("model effort buttons can widen a narrowed catalog list and save the provider default", async () => {
   const puts = [];
   api.putModel = async (...args) => puts.push(args);
   const ref = "openrouter/openai/gpt-x";
-  await mount(renderModels, { models: { [ref]: { effort: "medium" } } }, [ref]);
+  const narrowed = ["low", "medium"];
+  const catalog = { ...componentCatalog, models: [{
+    ...componentCatalog.models[0], efforts: narrowed, effort_options: ["low", "medium", "high", "max"],
+  }] };
+  await mount(renderModels, { models: { [ref]: { effort: "medium", efforts: narrowed } } }, [ref], { catalog });
   const defaults = effortGroup("Default effort");
   const allowed = effortGroup("Allowed efforts");
   assert.deepEqual(defaults.all("button").map((node) => node.textContent), ["Default", "low", "medium", "high", "max"]);
   assert.equal(button("medium", defaults).getAttribute("aria-pressed"), "true");
-  assert.ok(allowed.all("button").every((node) => node.getAttribute("aria-pressed") === "true"));
+  assert.deepEqual(allowed.all("button").map((node) => node.getAttribute("aria-pressed")), ["true", "true", "false", "false"]);
   assert.equal(button("Save").disabled, true);
   await button("Default", defaults).click();
   assert.equal(button("Default", defaults).getAttribute("aria-pressed"), "true");
   assert.equal(button("medium", defaults).getAttribute("aria-pressed"), "false");
   await submit();
   assert.equal(puts[0][1].effort, null);
-  assert.deepEqual(puts[0][1].efforts, []);
-  await button("medium", allowed).click();
-  assert.equal(button("medium", allowed).getAttribute("aria-pressed"), "false");
+  assert.deepEqual(puts[0][1].efforts, narrowed);
+  await button("high", allowed).click();
+  assert.equal(button("high", allowed).getAttribute("aria-pressed"), "true");
   await submit();
-  assert.deepEqual(puts[1][1].efforts, ["low", "high", "max"]);
+  assert.deepEqual(puts[1][1].efforts, ["low", "medium", "high"]);
+});
+
+test("ACP model efforts appear in both Models editor controls and can be saved", async () => {
+  const ref = "agy/sample";
+  const catalog = { ...componentCatalog, models: [{
+    model_ref: ref, provider: "agy", driver: "acp", efforts: ["quick", "think"],
+  }] };
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, {}, [ref], { catalog });
+  const defaults = effortGroup("Default effort");
+  const allowed = effortGroup("Allowed efforts");
+  assert.deepEqual(defaults.all("button").map((node) => node.textContent), ["Default", "quick", "think"]);
+  assert.deepEqual(allowed.all("button").map((node) => node.textContent), ["quick", "think"]);
+  await button("think", defaults).click();
+  await button("quick", allowed).click();
+  await submit();
+  assert.equal(puts[0][1].effort, "think");
+  assert.deepEqual(puts[0][1].efforts, ["think"]);
+});
+
+test("the empty effort hint distinguishes an existing ACP model from a new model", async () => {
+  const ref = "agy/sample";
+  const catalog = { ...componentCatalog, models: [{
+    model_ref: ref, provider: "agy", driver: "acp", efforts: [], effort_options: [],
+  }] };
+  await mount(renderModels, {}, [ref], { catalog });
+  assert.equal(effortGroup("Allowed efforts").all("button").length, 0);
+  assert.match(panel().textContent, /The agent has not reported effort levels yet\./);
+
+  await mount(renderModels, {}, ["new"], { catalog });
+  assert.match(panel().textContent, /Choose the effort steps after the model is saved\./);
 });
 
 test("restoring an allowed effort leaves the model editor clean", async () => {
@@ -549,6 +646,9 @@ test("component pages: a catalog failure shows the notice and keeps the form usa
   document.body.replaceChildren(main);
   await renderModels(main, { config: modelConfig, rest: ["openrouter/openai/gpt-x"], refresh: async () => {}, notice: null });
   assert.match(document.body.textContent, /Could not load the component catalog: catalog down: 500/);
+  const connections = effortGroup("Preferred connections, in order");
+  assert.ok(button("Remove claude-cli", connections));
+  assert.equal(button("+ Add connection", connections).disabled, true);
   assert.deepEqual(effortGroup("Default effort").all("button").map((node) => node.textContent), ["Default"]);
   assert.match(panel().textContent, /Used when an alias or turn does not choose an effort/);
   await type(control("Label"), "Sol 2");
@@ -556,6 +656,7 @@ test("component pages: a catalog failure shows the notice and keeps the form usa
   assert.equal(puts.length, 1);
   assert.equal(puts[0][1].effort, "medium", "the saved effort survives without catalog steps");
   assert.deepEqual(puts[0][1].efforts, ["low", "high"]);
+  assert.deepEqual(puts[0][1].connections, ["claude-cli"]);
 });
 
 test("model places matrix: the server's reason is shown verbatim", async () => {
@@ -890,6 +991,13 @@ test("split list titles expose the full name and keep the row tooltip", async ()
   assert.equal(title.parentNode.getAttribute("title"), "Entry description");
 });
 
+test("compact row status-dot labels stay in the split list pane", async () => {
+  const main = await mount(renderSplit({ row: () => ({ dot: { tone: "positive", label: "Ready" } }) }), {}, []);
+  const rows = withClass(listPane(main), "compact");
+  assert.equal(rows.length, 2);
+  for (const row of rows) assert.equal(withClass(row, "sr-only")[0].textContent, "Ready");
+});
+
 test("secret picker tracks the full selected value in its title", () => {
   const name = "a-very-long-secret-name-that-can-overflow-the-header-row";
   const button = pickerButton({ label: "Secret", value: "", options: [{ value: name, label: name }], onChange() {} });
@@ -1161,11 +1269,15 @@ test("model_editor_saves_cost", async () => {
   const puts = [];
   api.putModel = async (...args) => puts.push(args);
   await mount(renderModels, { models: { ["openrouter/openai/gpt-x"]: { ...modelConfig.models["openrouter/openai/gpt-x"], cost: "medium" } } }, ["openrouter/openai/gpt-x"], {
-    catalog: { ...componentCatalog, costs: [1, 2, 3, 4, 5] },
+    catalog: {
+      ...componentCatalog, costs: [1, 2, 3, 4, 5],
+      models: [{ ...componentCatalog.models[0], price: { input: 1, output: 5 }, cost: 3 }],
+    },
   });
   assert.deepEqual(control("Cost").children.map((option) => option.value), ["", "1", "2", "3", "4", "5"]);
   assert.deepEqual(control("Cost").children.map((option) => option.textContent).slice(1, 3), ["1 · cheapest", "2"]);
   assert.equal(control("Cost").children.at(-1).textContent, "5 · most expensive");
+  assert.equal(control("Cost").children[0].textContent, "$$ (auto)");
   assert.equal(control("Cost").value, "3", "a saved legacy word shows as its tier");
   await type(control("Cost"), "5");
   await submit();
@@ -1180,6 +1292,10 @@ test("model_editor_saves_both_prices_or_neither", async () => {
   api.putModel = async (...args) => puts.push(args);
   const catalog = { ...componentCatalog, costs: [1, 2, 3, 4, 5], models: componentCatalog.models.map((model) => ({ ...model, price: { input: 2, output: 10 } })) };
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { catalog });
+  const cost = control("Cost");
+  assert.equal(cost.value, "");
+  assert.equal(cost.children[0].textContent, "$$$ (auto)");
+  assert.match(panel().textContent, /Auto follows the output price\./);
   assert.equal(control("Input price").getAttribute("placeholder"), "2", "the price in effect shows through");
   assert.equal(control("Output price").getAttribute("placeholder"), "10");
   assert.equal(panel().all("div").some((node) => node.getAttribute("aria-label") === "Price, USD per 1M tokens"), false, "the price is two top-level rows");
@@ -1187,25 +1303,46 @@ test("model_editor_saves_both_prices_or_neither", async () => {
   await type(control("Description"), "Keep the bundled price.");
   await submit();
   assert.equal(Object.hasOwn(puts[0][1], "price"), false);
+  assert.equal(Object.hasOwn(puts[0][1], "cost"), false);
   await type(control("Input price"), "1.5");
   await submit();
   assert.equal(puts.length, 1, "one price without the other is not saved");
   assert.match(panel().textContent, /Set both the input and the output price/);
-  await type(control("Output price"), "7.5");
+  await type(control("Output price"), "30");
+  assert.equal(cost.children[0].textContent, "$$$$ (auto)");
+  assert.equal(cost.value, "");
   await submit();
-  assert.deepEqual(puts[1][1].price, { input: 1.5, output: 7.5 });
+  assert.deepEqual(puts[1][1].price, { input: 1.5, output: 30 });
+  assert.equal(Object.hasOwn(puts[1][1], "cost"), false);
 });
 
-test("model_editor_offers_only_not_set_without_catalog_costs", async () => {
+test("model_editor_offers_only_auto_without_catalog_costs", async () => {
   const puts = [];
   api.putModel = async (...args) => puts.push(args);
   await mount(renderModels, { models: { ["openrouter/openai/gpt-x"]: { ...modelConfig.models["openrouter/openai/gpt-x"], cost: "medium" } } }, ["openrouter/openai/gpt-x"]);
   const cost = control("Cost");
-  assert.deepEqual(cost.children.map((option) => option.textContent), ["Not set"]);
+  assert.deepEqual(cost.children.map((option) => option.textContent), ["Auto"]);
   assert.equal(cost.disabled, true);
   await type(control("Label"), "Sol");
   await submit();
   assert.equal(puts[0][1].cost, "medium");
+});
+
+test("automatic cost shows the bundled tier when its model has no output price", async () => {
+  const ref = "openrouter/openai/gpt-x";
+  const model = { ...componentCatalog.models[0], cost: 4, price: null };
+  const catalog = { ...componentCatalog, costs: [1, 2, 3, 4, 5], models: [model] };
+  await mount(renderModels, {}, [ref], { catalog });
+  const cost = control("Cost");
+  assert.equal(cost.children[0].textContent, "$$$$ (auto)");
+  assert.equal(cost.value, "");
+  await type(control("Output price"), "1");
+  assert.equal(cost.children[0].textContent, "$ (auto)");
+  await mount(renderModels, { models: { [ref]: { cost: 2 } } }, [ref], {
+    catalog: { ...catalog, models: [{ ...model, cost: 2 }] },
+  });
+  assert.equal(control("Cost").children[0].textContent, "Auto");
+  assert.equal(control("Cost").value, "2");
 });
 
 test("alias_editor_prefills_compose_from_hash", async () => {
@@ -1230,6 +1367,9 @@ test("add model uses a connected provider and accepts a model ID containing a sl
     connections: { router: { provider: "openrouter" }, native: { driver: "claude" } },
   }, ["new"]);
   const provider = control("Provider");
+  const connections = effortGroup("Preferred connections, in order");
+  assert.equal(connections.textContent, "Save the model to choose connections.");
+  assert.equal(buttonsNamed("+ Add connection", connections).length, 0);
   assert.deepEqual(provider.children.map((option) => option.value), ["openrouter"]);
   provider.value = "openrouter";
   await type(control("Model ID"), "openai/new-model");
@@ -1256,9 +1396,10 @@ test("refresh reports counts and per-connection errors after redrawing Models", 
     },
   });
   await button("Refresh list", main).fire("click");
-  const status = main.children.find((node) => node.getAttribute("role") === "status");
+  const notices = withClass(main, "entity-split-notices")[0];
+  const status = notices.children.find((node) => node.getAttribute("role") === "status");
   assert.match(status.textContent, /List refreshed · Claude Code: 4 · secondary: timed out/);
-  assert.ok(main.children.indexOf(status) < main.children.indexOf(withClass(main, "entity-split")[0]));
+  assert.ok(main.children.indexOf(notices) < main.children.indexOf(withClass(main, "entity-split")[0]));
 });
 
 test("model editor offers reset for catalog models and delete for config-only models", async () => {
@@ -1473,16 +1614,22 @@ test("alias editor round-trips a compose alias with no approval", async () => {
   assert.deepEqual(writes[0][1].compose, aliasConfig.aliases.reviewer.compose);
 });
 
-test("alias thinking follows the model driver", async () => {
+test("alias thinking follows the model's offered efforts", async () => {
   const catalog = { ...aliasCatalog, models: [
-    { model_ref: "c/m", driver: "claude" }, { model_ref: "a/m", driver: "acp" },
-  ], effort_steps: { claude: ["low", "medium", "high", "xhigh", "max"] } };
+    { model_ref: "c/m", driver: "claude", efforts: ["low", "high"] },
+    { model_ref: "a/m", driver: "acp", efforts: ["quick", "think"] },
+    { model_ref: "a/no-efforts", driver: "acp", efforts: [] },
+  ], effort_steps: { claude: ["low", "medium", "high", "xhigh", "max"], acp: [] } };
   const compose = { model: "c/m", place: "home" };
   await mountAlias({ ...aliasConfig, aliases: { sample: { compose } } }, ["sample"], { catalog });
   const thinking = () => panel().all("div").find((node) => node.getAttribute("aria-label") === "Thinking" && !hiddenWithin(node));
-  assert.deepEqual(thinking().all("button").map((node) => node.textContent.toLowerCase()), ["default", "low", "medium", "high", "xhigh", "max"]);
+  const choices = () => thinking().all("button").map((node) => node.textContent.toLowerCase());
   await mountAlias({ ...aliasConfig, aliases: { sample: { compose: { ...compose, model: "a/m" } } } }, ["sample"], { catalog });
+  assert.deepEqual(choices(), ["default", "quick", "think"]);
+  await mountAlias({ ...aliasConfig, aliases: { sample: { compose: { ...compose, model: "a/no-efforts" } } } }, ["sample"], { catalog });
   assert.equal(thinking(), undefined);
+  await mountAlias({ ...aliasConfig, aliases: { sample: { compose } } }, ["sample"], { catalog });
+  assert.deepEqual(choices(), ["default", "low", "high"]);
 });
 
 test("changing a compose alias to a combo clears its effort", async () => {

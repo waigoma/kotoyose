@@ -159,6 +159,8 @@ alias の中身を、モデル・toolset・place に分けて書けます。従�
 | `toolsets` | `prompts`、`mcps`、`skills`、`skills_mode` (`index` / `inline`)、`delegates`、`team` (組み立てて委譲できる範囲。後述)、`approval` (既定の承認プリセット)、`description` |
 | `places` | `on` (`host` または `child:<name>`、必須)、`isolation` (`local` / `isolated`。`isolated` は `host` だけ)、`cwd`、`roots`、`description` |
 
+agent (ACP) のモデルでは、`efforts` を固定の段階一覧と照合しません。実行時に指定した段階を agent が報告していなければ、その指定を無視して agent の現在の段階で実行します。
+
 ```yaml
 models:
   claude/claude-sonnet-5-5: {effort: medium, cost: medium}

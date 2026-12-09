@@ -97,9 +97,41 @@ test("menus opened from the editor stack above the overlay peek and below confir
   assert.ok(menu < confirm, `search menu (${menu}) below confirm dialogs (${confirm})`);
 });
 
+test("search menus and More actions share flat full-width rows", () => {
+  const menu = rule(components, ".search-menu");
+  assert.match(menu, /position: fixed;/);
+  assert.match(menu, /min-width: min\(220px, 100% - 16px\);/);
+  assert.match(menu, /max-width: min\(360px, 100% - 16px\);/);
+  assert.match(rule(components, ".search-menu--picker"), /width: 100%;/);
+  const row = rule(components, ".search-menu .search-option");
+  assert.match(row, /width: 100%;/);
+  assert.match(row, /\bheight: auto;/);
+  assert.match(row, /border: 0;/);
+  assert.match(row, /border-radius: 0;/);
+  const highlight = rule(components, ".search-menu .search-option:hover:not(:disabled),\n.search-menu .search-option:focus-visible");
+  assert.match(highlight, /background: var\(--raised\);/);
+  assert.doesNotMatch(components, /\.search-option\[aria-pressed/);
+});
+
+test("picker descriptions and selected item-list descriptions wrap to two lines", () => {
+  const description = rule(components, ".item-list .settings-item-description,\n.search-menu .search-option .settings-item-description");
+  assert.match(description, /white-space: normal;/);
+  assert.match(description, /display: -webkit-box;/);
+  assert.match(description, /-webkit-box-orient: vertical;/);
+  assert.match(description, /-webkit-line-clamp: 2;/);
+});
+
+test("folder browsers stretch the entries and location row across the panel", () => {
+  const stretch = rule(components, ".path-picker-panel > .path-picker-entries,\n.path-picker-panel > .path-picker-location");
+  assert.match(stretch, /align-self: stretch;/);
+  assert.match(rule(components, ".folder-dialog .path-picker-input"), /flex: 1 1 0;/);
+});
+
 test("the folder dialog fits the viewport and scrolls its rows", () => {
   assert.equal(components.match(/^\.folder-dialog\s*\{/gm)?.length, 1);
   assert.match(rule(components, ".folder-dialog"), /width: min\(560px, 100vw - 48px\);/);
+  const entries = rule(components, ".folder-dialog .path-picker-entries");
+  assert.match(entries, /grid-template-columns: minmax\(0, 1fr\);/);
   const rows = rule(components, ".folder-dialog .path-picker-rows");
   assert.match(rows, /height: 320px;/);
   assert.match(rows, /overflow: auto;/);
@@ -119,14 +151,22 @@ test("the MCP tools toggle sits at its label's width, not the card's", () => {
   assert.match(rule(components, ".probe-toggle"), /align-self: flex-start;/);
 });
 
+test("split panes contain absolutely positioned accessible row labels at every width", () => {
+  const globalRules = base.slice(0, base.indexOf("@media (min-width: 960px)"));
+  assert.match(rule(globalRules, ".sr-only"), /position: absolute;/);
+  for (const pane of [".entity-list-pane", ".entity-detail-pane"]) {
+    assert.match(rule(globalRules, pane), /position: relative;/);
+  }
+});
+
 test("desktop split pages keep the header outside two independently scrolling panes", () => {
   const desktop = base.match(/@media \(min-width: 960px\) \{([\s\S]*?)^\}/m)?.[1] ?? "";
   const main = rule(desktop, ".main--split");
   assert.match(main, /height: 100dvh;/);
   assert.match(main, /overflow: hidden;/);
-  const extra = rule(desktop, ".main--split > .entity-split-extra");
-  assert.match(extra, /max-height: 33%;/);
-  assert.match(extra, /overflow-y: auto;/);
+  const abovePanes = rule(desktop, ".main--split > .entity-split-extra,\n  .main--split > .entity-split-notices");
+  assert.match(abovePanes, /max-height: 33%;/);
+  assert.match(abovePanes, /overflow-y: auto;/);
   const split = rule(desktop, ".entity-split");
   assert.match(split, /flex: 1;/);
   assert.match(split, /min-height: 0;/);
@@ -142,6 +182,8 @@ test("desktop split editors keep their actions visible while scrolling", () => {
   const header = rule(desktop, ".entity-detail-pane .editor-header");
   assert.match(header, /position: sticky;/);
   assert.match(header, /top: 0;/);
+  assert.match(header, /padding-block: 12px;/);
+  assert.match(header, /border-bottom: 1px solid var\(--hairline-soft\);/);
   assert.match(header, /background: var\(--card\);/);
 });
 

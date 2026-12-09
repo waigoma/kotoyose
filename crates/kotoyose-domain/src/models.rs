@@ -2,8 +2,8 @@ use crate::{
     Alias, ConfigV2, Cost, DomainError, Driver, ModelPrice,
     pricing::{family_and_version, price_entry},
     resolve::{
-        ModelConnection, model_connection_options, model_default_effort, model_driver_for,
-        model_effort_choices, provider_key,
+        ModelConnection, model_connection_names, model_connection_options, model_default_effort,
+        model_driver_for, model_effort_choices, model_effort_options, provider_key,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -157,6 +157,8 @@ pub struct AvailableModel {
     pub label: String,
     pub driver: Option<Driver>,
     pub efforts: Vec<String>,
+    /// 保存済みの許可リストで絞り込む前の effort。
+    pub effort_options: Vec<String>,
     pub effort: Option<String>,
     pub context_window: Option<u64>,
     pub cost: Option<Cost>,
@@ -167,6 +169,8 @@ pub struct AvailableModel {
     pub released: Option<String>,
     /// 動かせる接続 (既定の優先順)。
     pub connections: Vec<ModelConnection>,
+    /// 保存済みの優先接続を適用する前の、同じ provider を提供する接続名 (既定の優先順)。
+    pub connection_options: Vec<String>,
     pub sources: Vec<ModelSource>,
     #[serde(skip)]
     version: Vec<u64>,
@@ -241,6 +245,7 @@ pub fn available_models(
                 label: model_label(config, &model_ref),
                 driver: model_driver_for(config, &model_ref, over),
                 efforts: model_effort_choices(config, &model_ref),
+                effort_options: model_effort_options(config, &model_ref, over),
                 effort: model_default_effort(config, &model_ref),
                 context_window: over
                     .and_then(|o| o.context_window)
@@ -257,6 +262,7 @@ pub fn available_models(
                     .or_else(|| listed_price.and_then(|p| p.released.clone()))
                     .or_else(|| crate::pricing::model_date(&model_ref.model)),
                 connections: model_connection_options(config, &model_ref.to_string()),
+                connection_options: model_connection_names(config, &model_ref),
                 sources: sources.into_iter().collect(),
                 version,
                 model_ref: model_ref.to_string(),

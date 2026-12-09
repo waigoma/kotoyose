@@ -78,12 +78,14 @@ function openMenu(anchor, node, focus, onClose) {
     const rect = anchor.getBoundingClientRect?.();
     if (!rect) return;
     const viewport = doc.documentElement;
-    const above = rect.top;
-    const below = viewport.clientHeight - rect.bottom;
+    const margin = 8;
+    const above = rect.top - margin;
+    const below = viewport.clientHeight - rect.bottom - margin;
     const flip = node.scrollHeight > below && above > below;
     node.style.maxHeight = `${Math.max(0, flip ? above : below)}px`;
-    node.style.left = `${view.scrollX + Math.max(0, Math.min(rect.left, viewport.clientWidth - node.offsetWidth))}px`;
-    node.style.top = `${view.scrollY + (flip ? rect.top - node.offsetHeight : rect.bottom)}px`;
+    const rightLimit = viewport.clientWidth - node.getBoundingClientRect().width - margin;
+    node.style.left = `${Math.max(margin, Math.min(rect.left, rightLimit))}px`;
+    node.style.top = `${flip ? rect.top - node.offsetHeight : rect.bottom}px`;
   };
   const outside = (event) => {
     if (node.contains(event.target) || anchor.contains(event.target)) return;
@@ -132,7 +134,7 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
   const chosen = new Set(selected);
   const input = textInput("", { placeholder: "Search…", "aria-label": "Search options" }, { mono: false });
   const results = el("div");
-  const node = el("div", { class: "search-menu", role: "group", "aria-label": "Options" }, input, results);
+  const node = el("div", { class: "search-menu search-menu--picker", role: "group", "aria-label": "Options" }, input, results);
   const byValue = new Map(options.map((option) => [option.value, option]));
   const tags = Object.fromEntries(options.map(({ value, tag }) => [value, tag ? [tag] : []]));
   const tagged = distinctTags(tags).length > 0;
@@ -166,9 +168,11 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
             const wasPicked = chosen.delete(value);
             if (!wasPicked) chosen.add(value);
             check.hidden = wasPicked;
+            button.classList.toggle("is-selected", !wasPicked);
             button.setAttribute("aria-pressed", String(!wasPicked));
           },
         });
+        button.classList.toggle("is-selected", picked);
         buttons.push(button);
         return button;
       });
@@ -234,29 +238,38 @@ export function pickerButton({ label, value, options, onChange, render }) {
 }
 
 /** Edit an ordered snapshot of item names and emit a bubbling change on each edit. */
-export function itemList({ title, unit, units = `${unit}s`, items, options, describe, ordered = false, note = null }) {
+export function itemList({
+  title, unit, units = `${unit}s`, items, options, describe, ordered = false, note = null, menuMode = "toggle",
+}) {
   const values = [...items];
-  const count = el("span", { class: "hint" });
+  const count = title ? el("span", { class: "hint" }) : null;
   const rows = el("div", { class: "item-list" });
+  const remaining = () => options.filter(({ value }) => !values.includes(value));
   let menu;
   const add = action(`+ Add ${unit}`, {
     class: "item-list-add",
     "aria-expanded": "false",
     onclick: () => {
       if (menu) return menu.close();
+      let lastRemove;
       menu = searchMenu({
-        anchor: add, options, selected: values, multiple: true, onClose: () => { menu = null; },
+        anchor: add, options: menuMode === "add" ? remaining() : options,
+        selected: values, multiple: menuMode === "toggle",
+        onClose: () => {
+          menu = null;
+          if (add.disabled) lastRemove?.focus();
+        },
         onPick: (value) => {
           const index = values.indexOf(value);
           if (index < 0) values.push(value);
           else values.splice(index, 1);
-          edited();
+          lastRemove = edited().at(-1)?.remove;
         },
       });
     },
   });
-  const node = el("section", { class: "sub-section" },
-    el("div", { class: "sub-head" }, el("h3", { class: "sub-title" }, title), count),
+  const node = el(title ? "section" : "div", { class: title ? "sub-section" : null },
+    title ? el("div", { class: "sub-head" }, el("h3", { class: "sub-title" }, title), count) : null,
     note ? el("p", { class: "hint" }, note) : null, rows, add);
   const details = new Map(options.map(({ value, description }) => [value, description]));
   const move = (index, offset, direction) => {
@@ -266,7 +279,8 @@ export function itemList({ title, unit, units = `${unit}s`, items, options, desc
     edited().at(next)[direction].focus();
   };
   function renderRows() {
-    count.textContent = `${values.length} ${values.length === 1 ? unit : units}`;
+    if (count) count.textContent = `${values.length} ${values.length === 1 ? unit : units}`;
+    if (menuMode === "add") add.disabled = remaining().length === 0;
     const controls = values.map((name, index) => {
       const description = describe?.(name) ?? details.get(name);
       const up = ordered ? action("↑", { disabled: index === 0, "aria-label": `Move ${name} up`,

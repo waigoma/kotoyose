@@ -1128,6 +1128,13 @@ const pickOption = async (label) => {
   await option.fire("click");
 };
 
+test("alias form puts Tools from first, above Model, since it decides which rows follow", () => {
+  mountAliasForm({ connection: "claude" }, { config: aliasConnections, catalog: aliasCatalog });
+  const labels = document.body.all("div").filter((node) => node.className === "prop-label").map((node) => node.textContent);
+  assert.equal(labels[0], "Tools from");
+  assert.ok(labels.indexOf("Tools from") < labels.indexOf("Model"), `order: ${labels.join(", ")}`);
+});
+
 test("Runs on child:<name> browses that child's home", async (t) => {
   reset();
   const childBrowse = t.mock.method(api, "childHomeFolders", async () => ({ path: "C:\\work", directories: [] }));
@@ -1237,12 +1244,14 @@ test("no catalog model for the driver shows only the text input", async () => {
 test("entityPage puts split extras after notices and before the panes", async () => {
   const { entityPage } = await load("components/entity-page.js");
   const notice = el("p", {}, "Notice");
+  const otherNotice = el("p", {}, "Another notice");
   const extra = el("p", {}, "Extra");
   const main = await mount((node, context) => entityPage(node, context, {
-    route: "test", title: "Test", newLabel: "New", notices: [notice], extra,
+    route: "test", title: "Test", newLabel: "New", notices: [notice, null, otherNotice], extra,
   }), {}, []);
   assert.equal(main.classList.contains("main--split"), true);
-  assert.equal(main.children[1], notice);
+  assert.equal(main.children[1].className, "entity-split-notices");
+  assert.deepEqual(main.children[1].children, [notice, otherNotice]);
   assert.equal(main.children[2], extra);
   assert.equal(main.children[3].className, "entity-split");
 });

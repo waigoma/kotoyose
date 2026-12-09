@@ -993,6 +993,8 @@ p.card-body.muted {
 .path-picker-panel {
   margin-top: 8px;
 }
+.path-picker-panel > .path-picker-entries,
+.path-picker-panel > .path-picker-location { align-self: stretch; }
 .folder-dialog {
   box-sizing: border-box;
   width: min(560px, 100vw - 48px);
@@ -1041,7 +1043,11 @@ p.card-body.muted {
 }
 .folder-dialog .path-picker-go:hover { background: var(--raised); }
 .folder-dialog .path-picker-tools { display: flex; gap: 4px; }
-.folder-dialog .path-picker-entries { max-height: none; overflow: visible; }
+.folder-dialog .path-picker-entries {
+  grid-template-columns: minmax(0, 1fr);
+  max-height: none;
+  overflow: visible;
+}
 .folder-dialog .path-picker-rows {
   height: 320px;
   overflow: auto;
@@ -1426,6 +1432,8 @@ p.card-body.muted {
     position: sticky;
     top: 0;
     z-index: 1;
+    padding-block: 12px;
+    border-bottom: 1px solid var(--hairline-soft);
     background: var(--card);
   }
 }
@@ -1500,6 +1508,7 @@ p.card-body.muted {
   font-size: 13px;
   cursor: pointer;
 }
+.item-list-add:disabled { opacity: 0.5; cursor: default; }
 .mcp-tool-list:not(:empty) {
   padding-inline-start: 26px;
 }
@@ -1589,11 +1598,11 @@ p.card-body.muted {
   border-color: var(--hairline);
 }
 .search-menu {
-  position: absolute;
+  position: fixed;
   z-index: 65; /* menus are appended to body: above the overlay peek (60), below confirm dialogs (70) */
   width: max-content;
-  min-width: min(220px, 100vw);
-  max-width: min(360px, 100vw);
+  min-width: min(220px, 100% - 16px);
+  max-width: min(360px, 100% - 16px);
   box-sizing: border-box;
   overflow: auto;
   padding: 6px;
@@ -1602,6 +1611,7 @@ p.card-body.muted {
   background: var(--card);
   color: var(--text);
 }
+.search-menu--picker { width: 100%; }
 .search-menu-group {
   margin-block: 4px;
   padding: 2px 6px;
@@ -1610,11 +1620,28 @@ p.card-body.muted {
 .search-menu .search-option {
   display: block;
   width: 100%;
+  height: auto;
+  min-height: 32px;
+  padding-block: 6px;
+  padding-inline: 10px 28px;
   text-align: start;
   overflow-wrap: anywhere;
-  border-color: transparent;
   position: relative;
-  padding-inline-end: 28px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.search-menu .search-option.is-selected { background: var(--hairline-soft); }
+.search-menu .search-option:hover:not(:disabled),
+.search-menu .search-option:focus-visible { background: var(--raised); }
+.search-menu .search-option:focus-visible { outline-offset: -2px; }
+
+.item-list .settings-item-description,
+.search-menu .search-option .settings-item-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
 }
 
 .search-menu .search-option > [aria-hidden="true"] {

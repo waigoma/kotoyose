@@ -67,28 +67,38 @@ fieldset:disabled > .card, fieldset:disabled > .form-actions { opacity: 0.6; }
 .input-row .field { flex: 1; }
 .mcp-entry { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .mcp-item { display: grid; gap: 8px; justify-items: start; }
+.mcp-layout {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 760px);
+  align-items: start;
+  gap: 32px;
+}
 .mcp-list {
   display: grid;
-  gap: 12px;
+  gap: 8px;
   align-content: start;
   min-width: 0;
-  border-inline-end: 1px solid var(--hairline-soft);
   padding-inline-end: 12px;
+  border-inline-end: 1px solid var(--hairline);
 }
+.mcp-groups { display: grid; gap: 4px; }
 .mcp-list-group { display: grid; gap: 2px; }
 .mcp-list-heading {
-  color: var(--text-2);
-  font-size: 12px;
-  font-weight: 500;
-  margin: 0 0 4px;
+  margin: 14px 0 4px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
 }
+.mcp-groups > .mcp-list-group:first-child .mcp-list-heading { margin-top: 6px; }
+.mcp-list-group > .empty-line { padding: 4px 10px; font-size: 12px; }
 .mcp-list-button {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  padding: 6px 8px;
+  min-height: 36px;
+  padding: 5px 10px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -98,11 +108,17 @@ fieldset:disabled > .card, fieldset:disabled > .form-actions { opacity: 0.6; }
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.mcp-list-button:hover { background: var(--card); }
+.mcp-list-button:hover,
 .mcp-list-button[aria-current="true"] { background: var(--raised); }
 .mcp-list-button .hint { flex: none; }
-.mcp-editors { min-width: 0; }
-.mcp-groups { display: grid; gap: 16px; }
+.mcp-editors { min-width: 0; align-self: start; }
+.mcp-placeholder {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding: 8px 0;
+}
+.mcp-placeholder .hint { font-size: 13px; }
 .host-mcp-status { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .host-mcp-runs { display: grid; gap: 4px; }
 #idle { width: 160px; max-width: 100%; }
@@ -263,7 +279,6 @@ summary.card-head:focus-visible { outline-offset: -3px; }
   color: inherit;
   font: inherit;
 }
-#mcp-groups .empty-line { padding: 0; color: inherit; font: inherit; }
 #enrollment-reason .error-state { color: inherit; padding: 0; }
 #applying-policy .notice { display: contents; }
 #applying-policy .notice-text { font-size: 12px; color: var(--text-3); }
@@ -283,6 +298,7 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 .child .sidebar-settings-title { margin-top: 0; }
 .child #settings-nav .nav-section:first-child .nav-section-label { margin-top: 0; }
 .child .settings-head { align-items: flex-start; margin: 0; }
+.child .settings-hint { margin-top: 4px; }
 .child .settings-head:has(#policy-actions:not([hidden])) {
   position: sticky;
   top: 0;
@@ -292,7 +308,7 @@ summary.card-head:focus-visible { outline-offset: -3px; }
   padding-block: 12px;
   border-bottom: 1px solid var(--hairline-soft);
 }
-.child #policy-actions { flex: none; align-items: center; flex-wrap: nowrap; }
+.child #policy-actions { flex: none; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .child #policy-unsaved { color: var(--warning); }
 .child #account-version:empty { display: none; }
 
@@ -404,7 +420,12 @@ button.overview-provider-row:hover:enabled { background: var(--card); }
   padding-top: 12px;
 }
 
+@media (min-width: 1600px) {
+  .mcp-layout { grid-template-columns: 280px minmax(0, 1120px); }
+}
+
 @media (min-width: 960px) {
+  .mcp-layout { align-items: stretch; }
   .child .main:has(> #providers:not([hidden])) {
     height: 100dvh;
     overflow: hidden;
@@ -441,10 +462,14 @@ button.overview-provider-row:hover:enabled { background: var(--card); }
   }
 }
 
+@media (max-width: 959px) {
+  .mcp-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .mcp-list { padding-inline-end: 0; border-inline-end: 0; }
+}
+
 @media (max-width: 700px) {
   .providers-layout { grid-template-columns: minmax(0, 1fr); }
   #provider-list { border-inline-end: 0; padding-inline-end: 0; }
-  .mcp-list { border-inline-end: 0; padding-inline-end: 0; }
 }
 
 @media (max-width: 520px) {

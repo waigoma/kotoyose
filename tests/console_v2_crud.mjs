@@ -210,7 +210,7 @@ try {
   await form.fire("submit", { preventDefault() {} });
   assert.deepEqual(writes.at(-1)[1].prompts, ["z-base", "a-override"], "editing the description keeps the prompt order");
   await button("+ Add prompt", panel).fire("click");
-  const menu = document.body.all("div").find((node) => node.className === "search-menu");
+  const menu = document.body.all("div").find((node) => node.className.split(" ").includes("search-menu"));
   const middle = menu.all("button").find((node) => node.querySelector("span")?.textContent === "m-mid");
   assert.ok(middle);
   await middle.fire("click");

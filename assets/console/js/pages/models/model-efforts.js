@@ -4,7 +4,7 @@ import { el } from "../../core/dom.js";
 const inputChanged = (node) => node.dispatchEvent(new Event("input", { bubbles: true }));
 
 /** Render the default and allowed effort fields and read their model override values. */
-export function modelEffortFields(steps, value) {
+export function modelEffortFields(steps, value, isNew) {
   let effort = value.effort ?? "";
   const savedEffortUnavailable = effort !== "" && !steps.includes(effort);
   const defaultEffort = segmentedControl({
@@ -36,11 +36,12 @@ export function modelEffortFields(steps, value) {
     }, step);
     return button;
   }));
+  const emptyHint = isNew ? "Choose the effort steps after the model is saved." : "The agent has not reported effort levels yet.";
   return {
     rows: [
       { label: "Default effort", control: el("div", { role: "group", "aria-label": "Default effort" }, defaultEffort), hint: defaultHint },
       { label: "Allowed efforts", control: allowed,
-        hint: steps.length ? "Toggle off any effort to restrict the choices. An empty list uses the defaults." : "Choose the effort steps after the model is saved." },
+        hint: steps.length ? "Toggle off any effort to restrict the choices. An empty list uses the defaults." : emptyHint },
     ],
     read: () => {
       const efforts = choices.filter((step) => selected.has(step));
