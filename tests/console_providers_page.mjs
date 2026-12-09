@@ -411,7 +411,7 @@ test("the quota checkbox sits in a label so its text toggles it", async () => {
   const label = control("input", "Show quota on Dashboard").closest("label");
   assert.ok(label);
   assert.equal(label.className, "check");
-  assert.match(label.textContent, /Show on Dashboard/);
+  assert.match(label.textContent, /Show quota on Dashboard/);
 });
 
 test("the inline API key editor selects shared Secrets or an environment variable", async () => {
