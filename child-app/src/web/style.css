@@ -69,7 +69,7 @@ fieldset:disabled > .card, fieldset:disabled > .form-actions { opacity: 0.6; }
 .mcp-item { display: grid; gap: 8px; justify-items: start; }
 .mcp-layout {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: 240px minmax(0, 760px);
   align-items: start;
   gap: 32px;
 }
@@ -111,7 +111,7 @@ fieldset:disabled > .card, fieldset:disabled > .form-actions { opacity: 0.6; }
 .mcp-list-button:hover,
 .mcp-list-button[aria-current="true"] { background: var(--raised); }
 .mcp-list-button .hint { flex: none; }
-.mcp-editors { min-width: 0; }
+.mcp-editors { min-width: 0; align-self: start; }
 .mcp-placeholder {
   display: grid;
   justify-items: start;
@@ -421,10 +421,11 @@ button.overview-provider-row:hover:enabled { background: var(--card); }
 }
 
 @media (min-width: 1600px) {
-  .mcp-layout { grid-template-columns: 280px minmax(0, 1fr); }
+  .mcp-layout { grid-template-columns: 280px minmax(0, 1120px); }
 }
 
 @media (min-width: 960px) {
+  .mcp-layout { align-items: stretch; }
   .child .main:has(> #providers:not([hidden])) {
     height: 100dvh;
     overflow: hidden;
