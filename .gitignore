@@ -1,0 +1,23 @@
+# Build output
+/target/
+/dist/
+
+# Local configuration and secrets. Only *.example files are committed.
+.env
+config.yml
+config.yml*.bak*
+secrets.json
+secrets.json.lock
+
+# Python
+.venv/
+__pycache__/
+
+# Work areas
+.worktrees/
+.harness/runtime/
+.superpowers/
+.native-conformance/
+
+# Private notes, cloned separately (see CONTRIBUTING.md)
+/internal/

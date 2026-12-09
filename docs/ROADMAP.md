@@ -147,5 +147,5 @@ cargo clippy --workspace --all-targets -- -D warnings
 node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
 ```
 
-公開成果物は `scripts/export-public.py` と `scripts/check-public.py` で検査します。
+Git が追跡しているファイルは `scripts/public-tree.sh` で書き出し、`scripts/check-public.py` で検査します。
 起動と移行は [利用ガイド](usage-guide.md) を参照してください。

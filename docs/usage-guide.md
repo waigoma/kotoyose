@@ -746,10 +746,11 @@ KOTOYOSE_E2E_ADMIN_PASSWORD_FILE=<管理パスワードファイル> node tests/
 `KOTOYOSE_E2E_URL` (既定 `http://127.0.0.1:8000`) で接続先を変えられます。
 検証用のキーは終了後に Console の Endpoint から失効させます。
 
-公開エクスポートのスクリプトには Python 3 が必要です。
+漏洩チェックのスクリプトには Python 3 が必要です。
 これは Host / Child のランタイム依存ではありません。
+Git が追跡しているファイルを書き出して検査します。
 
 ```sh
-python3 scripts/export-public.py --out /tmp/kotoyose-public-check
+scripts/public-tree.sh /tmp/kotoyose-public-check
 python3 scripts/check-public.py /tmp/kotoyose-public-check
 ```

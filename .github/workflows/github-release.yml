@@ -55,9 +55,9 @@ jobs:
           RUST_TEST_THREADS=1 cargo test --workspace
           cargo check --target x86_64-pc-windows-gnu -p kotoyose-child-app
           node --test tests/*.mjs 'assets/console/js/**/*.test.mjs'
-      - name: Public export and leak check
+      - name: Public tree and leak check
         run: |
-          python3 scripts/export-public.py --out public
+          scripts/public-tree.sh public
           python3 scripts/check-public.py public
       - name: Create missing releases
         env:

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Refuse a push whose tip would publish a leak.
+# Install once per clone: git config core.hooksPath scripts/hooks
+set -euo pipefail
+
+zero=0000000000000000000000000000000000000000
+denylist=internal/ops/public-denylist.txt
+if [ -z "${PUBLIC_DENYLIST:-}" ] && [ -f "$denylist" ]; then
+  PUBLIC_DENYLIST=$(cat "$denylist")
+  export PUBLIC_DENYLIST
+fi
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+  scripts/public-tree.sh "$work/$local_sha" "$local_sha"
+  python3 scripts/check-public.py "$work/$local_sha"
+done
