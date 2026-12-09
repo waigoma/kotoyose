@@ -213,12 +213,13 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
     row("Thinking", flatEffort, reasoning.node, () => flatSteps().length > 0 || !!reasoning.read()),
   ];
   const sections = [
+    propertyRows([{ label: "Tools from", control: formSwitch }]),
     row("Model", model), row("Model", flatModel),
     ...thinkingRows,
     row("Runs on", namedPlace),
     row("Runs on", place, el("div", { class: "inline-row" }, place.node, folder)),
     row("Approval", composePreset), row("Approval", flatPreset),
-    propertyRows([{ label: "Tools from", control: formSwitch }]), row("Toolset", toolset),
+    row("Toolset", toolset),
     preview, ownLists,
     el("details", { class: "sub-section" }, el("summary", { class: "sub-title" }, "Advanced"),
       el("div", { class: "details-body" },
