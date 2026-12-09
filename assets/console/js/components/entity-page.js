@@ -133,7 +133,8 @@ export async function entityPage(main, context, options) {
     selected ? el("a", { class: "detail-back", href: back }, `← ${title}`) : null,
     !selected && !names.length ? emptyState("Nothing here yet", newLink("btn btn-sm")) : null);
   const content = el("div", { class: selected ? "entity-split has-selection" : "entity-split" },
-    el("nav", { class: "entity-list-pane", "aria-label": listLabel }, search, listActions, listSlot), detailPane);
+    el("nav", { class: "entity-list-pane", "aria-label": listLabel },
+      el("div", { class: "entity-list-search" }, search, listActions), listSlot), detailPane);
   main.classList.add("main--split");
   extra?.classList?.add("entity-split-extra");
   append(main, [pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }), notices, extra, content]);

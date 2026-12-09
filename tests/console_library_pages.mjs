@@ -1,6 +1,7 @@
 // Library pages (Prompts, Skills, MCPs): API paths, the managed / linked detail panel, the skill file list, and the
 // MCP editor (masked values and secret references round trip, Check results, moving plain values to Secrets).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -712,6 +713,27 @@ test("MCP list shows a state dot and short aside per row from the cached status,
   assert.match(rowOf(none, "local").textContent, /Not checked/);
   assert.match(none.textContent, /Not checked yet/);
   assert.equal(relativeTime("2026-01-01T00:00:00Z", Date.parse("2026-01-01T00:05:00Z")), "5 min ago");
+});
+
+test("the list search sticks to the top of the pane", async () => {
+  reset();
+  const fresh = { state: "connected", checked_at: new Date().toISOString() };
+  api.mcpStatus = async () => statusPayload({ local: fresh, remote: fresh });
+  const main = await mount(renderMcps, mcpConfig, []);
+  await flush();
+  const pane = main.all("nav").find((node) => node.className === "entity-list-pane");
+  const search = pane.all("input").find((node) => node.getAttribute("type") === "search");
+  const checked = pane.all("span").find((node) => node.textContent.startsWith("Last checked"));
+  assert.ok(checked);
+  const header = search.parentNode;
+  assert.equal(header.parentNode, pane);
+  assert.ok(header.contains(checked));
+  const css = readFileSync(join(root, "css/base.css"), "utf8");
+  const rule = css.split("}").find((block) => block.includes(`.entity-list-pane > .${header.className}`));
+  assert.match(rule, /position:\s*sticky/);
+  assert.match(rule, /top:\s*0\s*;/);
+  assert.match(rule, /z-index:\s*1\s*;/);
+  assert.match(rule, /background:\s*var\(--bg\)/);
 });
 
 test("Check all and the selected server refresh call the API, show Checking while running, and update the chips", async () => {

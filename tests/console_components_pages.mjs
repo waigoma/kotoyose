@@ -17,7 +17,7 @@ const { el } = await load("core/dom.js");
 const { entityPage, resetTagViews, SAVED } = await load("components/entity-page.js");
 beforeEach(resetTagViews);
 const { confirmDiscardChanges, destroyPeek, isPeekDirty } = await load("components/peek.js");
-const { pickerButton } = await load("components/settings-parts.js");
+const { pickerButton, propertyRows } = await load("components/settings-parts.js");
 const { NAV_GROUPS, renderSidebar } = await load("components/nav.js");
 const { renderModels } = await load("pages/models/index.js");
 const { renderToolsets } = await load("pages/toolsets/index.js");
@@ -25,6 +25,23 @@ const { renderPlaces } = await load("pages/places/index.js");
 const { renderAliases } = await load("pages/aliases/index.js");
 const { renderPrompts } = await load("pages/prompts/index.js");
 const { usageByRef } = await load("core/references.js");
+
+test("propertyRows shows a row hint under its control", () => {
+  const input = el("input");
+  const note = el("span", {}, "A node hint.");
+  const rows = propertyRows([
+    { label: "First", control: input, hint: "A string hint." },
+    { label: "Second", control: el("input"), hint: note },
+    { label: "Third", control: el("input") },
+  ]);
+  const [first, second, third] = withClass(rows, "prop-value");
+  assert.equal(first.children[0], input);
+  assert.equal(first.children[1].tag, "p");
+  assert.equal(first.children[1].className, "hint");
+  assert.equal(first.children[1].textContent, "A string hint.");
+  assert.equal(second.children[1].children[0], note);
+  assert.equal(third.children.length, 1);
+});
 
 test("provider panel heads show the product before the vendor", async () => {
   const { providerPanelHead } = await load("components/provider-badges.js");
@@ -196,6 +213,15 @@ test("models_page_lists_and_saves: the list shows each model and the PUT body is
   assert.deepEqual(refreshes, [{ notice: "Saved." }]);
 });
 
+test("model editor lays its fields out as property rows", async () => {
+  await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"]);
+  assert.ok(withClass(panel(), "prop-rows").length);
+  const labels = withClass(panel(), "prop-label").map((node) => node.textContent);
+  for (const label of ["Label", "Context window", "Default effort", "Allowed efforts", "Input", "Output"]) {
+    assert.ok(labels.includes(label), label);
+  }
+});
+
 test("models page groups compact rows by product name in catalog order", async () => {
   const catalog = { ...componentCatalog, models: [
     { model_ref: "codex/gpt", label: "GPT", provider: "codex", model: "gpt", efforts: ["low", "high"], cost: 2 },
@@ -326,6 +352,20 @@ test("toolset_form_saves_its_fields", async () => {
     delegates: [],
     approval: "read-only",
   }]]);
+});
+
+test("place editor lays its fields out as property rows", async () => {
+  await mount(renderPlaces, { places: { demo: { on: "host", cwd: "/work" } } }, ["demo"], { children: [{ name: "win" }] });
+  assert.ok(withClass(panel(), "prop-rows").length);
+  const labels = withClass(panel(), "prop-label");
+  assert.deepEqual(labels.map((node) => node.textContent), ["Machine", "Isolation", "Working directory", "Roots"]);
+  const isolation = control("Isolation").parent;
+  for (const [machine, hidden] of [["child:win", true], ["host", false]]) {
+    control("Machine").value = machine;
+    await control("Machine").fire("change");
+    assert.equal(labels[1].hidden, hidden);
+    assert.equal(isolation.hidden, hidden);
+  }
 });
 
 test("place_form_child_hides_isolation: isolation is offered for the host only", async () => {

@@ -2,9 +2,9 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { childHomeFolderLoader } from "../../components/place-folder-loader.js";
 import { pathPicker } from "../../components/path-picker.js";
-import { field, textInput, validateName, selectInput, setSelectChoices } from "../../components/form.js";
+import { textInput, validateName, selectInput, setSelectChoices } from "../../components/form.js";
 import { createDirtyTracker } from "../../components/peek.js";
-import { editorHeader, moreMenu } from "../../components/settings-parts.js";
+import { editorHeader, moreMenu, propertyRows } from "../../components/settings-parts.js";
 import { errorLine } from "../../components/states.js";
 import { CONNECTION_AUTH_LABELS, connectionHash, connectionProviderId } from "../../components/provider-connections.js";
 import { NEW_CONNECTION } from "./helpers.js";
@@ -73,13 +73,12 @@ export function connectionForm(conn, { secrets, connections, refresh, defaultPro
       ? `env: ${reference.slice(4)}` : `${secretName} (not set)`,
   });
   const env = textInput(auth.env || "", { placeholder: "API_KEY_ENV_NAME", "aria-label": "Environment variable" });
-  const baseUrl = textInput(auth.base_url || "", { placeholder: "https://api.example.com/v1" });
+  const baseUrl = textInput(auth.base_url || "", { placeholder: "https://api.example.com/v1", "aria-label": "Base URL" });
   const dataPolicy = selectInput(start.data_policy === "trains" ? "training_allowed" : start.data_policy || "no_training", ["no_training", "training_allowed", "unknown"], { "aria-label": "Data policy" });
-  const showQuota = el("input", { type: "checkbox", checked: start.show_quota !== false });
+  const showQuota = el("input", { type: "checkbox", checked: start.show_quota !== false, "aria-label": "Show quota on Dashboard" });
   const pathFields = [["Config directory", configDir], ["Home directory", home]].map(([label, input]) => {
     input.setAttribute("aria-label", label);
-    const caption = el("span", { class: "field-label" }, label);
-    return { input, caption, node: el("div", { class: "field" }) };
+    return { label, input, control: el("div") };
   });
   let pickerMachine;
   const syncPathPickers = () => {
@@ -97,21 +96,30 @@ export function connectionForm(conn, { secrets, connections, refresh, defaultPro
         initialPath: "",
       });
     }
-    for (const { input, caption, node } of pathFields) {
-      node.replaceChildren(caption, pathPicker(input, options));
+    for (const { input, control } of pathFields) {
+      control.replaceChildren(pathPicker(input, options));
     }
   };
   placement.addEventListener("change", syncPathPickers);
   syncPathPickers();
-  const secretField = field("Secret name", secret);
-  const manageSecrets = el("div", { class: "wide" }, el("a", { href: "#/settings/secrets" }, "Manage Secrets"));
-  const envField = field("Environment variable", env);
-  const endpointField = field("Base URL", baseUrl);
+  const rows = propertyRows([
+    ...(isNew ? [{ label: "Connection ID", control: id }] : []),
+    { label: "Driver", control: driver },
+    { label: "Provider declaration", control: profile },
+    { label: "Machine", control: placement },
+    { label: "Authentication", control: kind },
+    ...pathFields,
+    { label: "Secret name", control: secret, hint: el("a", { href: "#/settings/secrets" }, "Manage Secrets") },
+    { label: "Environment variable", control: env },
+    { label: "Base URL", control: baseUrl },
+    { label: "Data policy", control: dataPolicy },
+    { label: "Show quota on Dashboard", control: showQuota },
+  ]);
   const sync = () => {
-    pathFields.forEach(({ node }) => { node.hidden = kind.value !== "subscription"; });
-    secretField.hidden = manageSecrets.hidden = kind.value !== "api_key";
-    envField.hidden = kind.value !== "api_key" || Boolean(secret.value);
-    endpointField.hidden = kind.value === "subscription";
+    pathFields.forEach(({ control }) => rows.setRowHidden(control, kind.value !== "subscription"));
+    rows.setRowHidden(secret, kind.value !== "api_key");
+    rows.setRowHidden(env, kind.value !== "api_key" || Boolean(secret.value));
+    rows.setRowHidden(baseUrl, kind.value === "subscription");
     baseUrl.required = kind.value === "local_llm";
   };
   // 自動入力は名前に追従させ、利用者が消去・編集した値は尊重する。
@@ -227,11 +235,7 @@ export function connectionForm(conn, { secrets, connections, refresh, defaultPro
     } finally {
       setBusy(false);
     }
-  } }, el("div", { class: "form-grid" },
-    isNew ? field("Connection ID", id) : null, field("Driver", driver), field("Provider declaration", profile),
-    field("Machine", placement), field("Authentication", kind), ...pathFields.map(({ node }) => node),
-    secretField, envField, manageSecrets, endpointField, field("Data policy", dataPolicy),
-    field("Show quota on Dashboard", showQuota)));
+  } }, rows);
   tracker.attach(form);
   syncActions();
   return { form, header, isDirty: tracker.isDirty };
