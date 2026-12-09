@@ -45,7 +45,8 @@ pub(crate) fn warnings(config: &ConfigV2) -> Vec<String> {
 
 /// Claude の setup-token が保存済みなら、config_dir がなくても隔離実行できる (execution_secrets と同じ参照)。
 fn has_setup_token(config: &ConfigV2, name: &str, connection: &Connection) -> bool {
-    provider_key(connection) == "claude"
+    connection.driver == Driver::Claude
+        && provider_key(connection) == "claude"
         && config
             .settings
             .get("migration_v1_subscription_secrets")
@@ -567,6 +568,22 @@ settings:
         )
         .unwrap();
         assert!(config.warnings().is_empty());
+    }
+
+    #[test]
+    fn non_claude_driver_with_claude_provider_still_warns() {
+        let config: ConfigV2 = serde_yaml_ng::from_str(
+            r#"
+version: 2
+connections:
+  relay: {driver: acp, provider: claude, on: isolated, auth: {kind: subscription}}
+settings:
+  migration_v1_subscription_secrets:
+    relay: "secret:claude-token"
+"#,
+        )
+        .unwrap();
+        assert_eq!(config.warnings(), [warning_for("relay")]);
     }
 
     #[test]
