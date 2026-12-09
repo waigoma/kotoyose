@@ -125,6 +125,10 @@ v2.2 の Chat と委譲を本番で使いながら、引っかかった所を直
 - [ ] ACP のネイティブ分岐 (ターン位置の cursor に対応するエージェント)。
 - [ ] MCP のツールを 1 つずつ止める (使う場面は少ない見込み)。方針は B: すべての MCP を Kotoyose の中継 (`mcp-bridge` を広げる) に通し、止めたツールを `tools/list` から消して `tools/call` も断る。CLI ごとの設定 (Claude `disallowedTools`、Codex `disabled_tools`、Gemini `excludeTools`) は ACP の CLI で置き場がなく、承認で断る方法は一覧に残るので採らない。着手前に中継の遅延、stdio 型、isolated、Child 上の MCP を確かめる。
 
+### v2.5 候補
+
+- [ ] API キー周りの改修: 無料・互換エンドポイントのプリセット、接続ごとの複数キーの切り替え、無料枠の残量表示。公式クライアントを装う中継は ADR-0002 により入れない。
+
 ## リリース後の確認対象
 
 旧 ACP エージェントコマンドと実行 API v1 の契約文書は、現行 Rust バイナリの提供範囲と区別します。
