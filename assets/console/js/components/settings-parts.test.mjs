@@ -94,6 +94,70 @@ test("searchMenu keeps untagged options flat and in order", async () => {
   menu.close();
 });
 
+test("searchMenu tracks the viewport anchor across scroll and clamps at both edges", async () => {
+  const listeners = new Map();
+  const window = {
+    scrollX: 90, scrollY: 150,
+    addEventListener: (name, callback, capture) => listeners.set(name, { callback, capture }),
+    removeEventListener: (name) => listeners.delete(name),
+  };
+  const { body, document } = installFakeDom({ window });
+  const { searchMenu } = await parts();
+  document.documentElement = { clientWidth: 1000, clientHeight: 600 };
+  const anchor = el("button");
+  let rect = { left: 450, top: 180, bottom: 212 };
+  anchor.getBoundingClientRect = () => rect;
+  body.append(anchor);
+  const append = body.append.bind(body);
+  body.append = (node) => {
+    node.getBoundingClientRect = () => ({ width: 360 });
+    node.offsetHeight = 100;
+    append(node);
+  };
+
+  const menu = searchMenu({ anchor, options, onPick() {} });
+  assert.equal(menu.node.style.left, "450px");
+  assert.equal(menu.node.style.top, "212px");
+  const { callback: onScroll, capture } = listeners.get("scroll");
+  assert.equal(capture, true);
+  window.scrollY += 40;
+  rect = { left: 450, top: 140, bottom: 172 };
+  onScroll();
+  assert.equal(menu.node.style.left, "450px");
+  assert.equal(menu.node.style.top, "172px");
+
+  rect = { left: 810, top: 550, bottom: 582 };
+  onScroll();
+  assert.equal(menu.node.style.left, "640px");
+  assert.equal(menu.node.style.top, "450px");
+  rect = { ...rect, left: -12 };
+  onScroll();
+  assert.equal(menu.node.style.left, "0px");
+  menu.close();
+  assert.equal(listeners.has("scroll"), false);
+});
+
+test("searchMenu keyboard navigation focuses and selects a described option", async () => {
+  const { body, document } = installFakeDom();
+  const { searchMenu } = await parts();
+  const anchor = el("button");
+  body.append(anchor);
+  const picked = [];
+  const { node } = searchMenu({ anchor, options, onPick: (value) => picked.push(value) });
+  const input = node.querySelector("input");
+  input.value = "create files";
+  await input.fire("input");
+  await input.fire("keydown", key("ArrowDown"));
+  const option = button(node, "Write");
+  assert.equal(document.activeElement, option);
+  assert.equal(option.getAttribute("aria-pressed"), "false");
+  await option.fire("keydown", key("ArrowUp"));
+  assert.equal(document.activeElement, input);
+  await input.fire("keydown", key("Enter"));
+  assert.deepEqual(picked, ["b"]);
+  assert.equal(document.activeElement, anchor);
+});
+
 test("searchMenu closes on Escape and returns focus", async () => {
   const { body, document } = installFakeDom();
   const { searchMenu } = await parts();

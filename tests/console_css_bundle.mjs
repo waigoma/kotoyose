@@ -97,9 +97,26 @@ test("menus opened from the editor stack above the overlay peek and below confir
   assert.ok(menu < confirm, `search menu (${menu}) below confirm dialogs (${confirm})`);
 });
 
+test("search pickers keep a viewport-bounded width and grow rows with their descriptions", () => {
+  const menu = rule(components, ".search-menu");
+  assert.match(menu, /position: fixed;/);
+  assert.match(menu, /max-width: min\(360px, 100%\);/);
+  assert.match(rule(components, ".search-menu--picker"), /width: 100%;/);
+  const row = rule(components, ".search-menu .search-option[aria-pressed]");
+  assert.match(row, /\bheight: auto;/);
+  assert.match(row, /border: 0;/);
+  assert.match(row, /border-radius: 0;/);
+  const description = rule(components, ".search-menu .search-option .settings-item-description");
+  assert.match(description, /white-space: normal;/);
+  assert.match(description, /-webkit-line-clamp: 2;/);
+});
+
 test("the folder dialog fits the viewport and scrolls its rows", () => {
   assert.equal(components.match(/^\.folder-dialog\s*\{/gm)?.length, 1);
   assert.match(rule(components, ".folder-dialog"), /width: min\(560px, 100vw - 48px\);/);
+  const entries = rule(components, ".folder-dialog .path-picker-entries");
+  assert.match(entries, /align-self: stretch;/);
+  assert.match(entries, /grid-template-columns: minmax\(0, 1fr\);/);
   const rows = rule(components, ".folder-dialog .path-picker-rows");
   assert.match(rows, /height: 320px;/);
   assert.match(rows, /overflow: auto;/);
@@ -142,6 +159,7 @@ test("desktop split editors keep their actions visible while scrolling", () => {
   const header = rule(desktop, ".entity-detail-pane .editor-header");
   assert.match(header, /position: sticky;/);
   assert.match(header, /top: 0;/);
+  assert.match(header, /padding-block: 12px;/);
   assert.match(header, /background: var\(--card\);/);
 });
 
