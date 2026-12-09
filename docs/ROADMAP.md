@@ -104,14 +104,15 @@ v2.2 の Chat と委譲を本番で使いながら、引っかかった所を直
 
 ## v2.4
 
+2.4.0 として 2026-12-09 に main へマージした。
+
 - [x] 委譲の非同期実行を親のターンから切り離した。`start_agent` の子は会話単位で動き続け、終わると親のターンを自動で起こす。同時数・最長時間・自動起床の回数に上限があり、Host 再起動後も記録から復元する。`agent_status` に `wait_seconds` を足し、取り消し済みの task には理由を返す。 設計: [2026-12-07-delegation-detach-design.md](superpowers/specs/2026-12-07-delegation-detach-design.md)。
 - [x] Child のローカル UI を見直した。画面を Overview / Providers / Settings に作り直し、要対応のカード、Provider の一覧と詳細、節分けした Settings、左下の Child メニューを置いた。画面を再読み込みしてもセッションを保つ。
-- [ ] Windows の Child の画面から、未ログインの状態で Antigravity にログインできるかを実機で確かめる (ConPTY で認証 URL を取る部分は実装済み。ログイン済みの環境でだけ確認した)。
-- [ ] 短い返事の tok/s: 出力が 1 回で届くと生成時間が 0.5 秒未満になり、tok/s を出さない。ターン全体の時間で割る値を別に出すかを決める。
 - [x] Host の更新画面を作った。Settings › Updates で GitHub Releases を確認し、取得、sha256 の検証、差し替え、systemd 下での自動再起動までを行う (Linux x64 のみ)。
 - [x] Host の Console の設定画面を見直した。Aliases・Toolsets・MCPs などを 2 ペインにし、左メニューを整理して Host 名のメニューから Settings (General / Updates / Endpoint / Secrets / Limits) を開くようにした。
 - [x] grok の使用枠: 週の使用量が 0 でも、期間があれば 0% として表示する。
 - [x] Secrets の「Server settings」(Anthropic auth token / base URL) を削除した。
+- [x] 設定画面の統一と仕上げ: フォルダー選択を Host と Child で共通のダイアログにし、Child の MCP servers を Host と同じ画面にした。Alias のモデル選択を provider 見出し付きの 1 つの一覧に統一し、Models の Preferred connections・effort・Cost、Places の呼び名 (Starts in / Workspaces)、メニューやスクロールの不具合を直した。設計と計画: [2026-12-09-console-ui-unify-design.md](superpowers/specs/2026-12-09-console-ui-unify-design.md)、[2026-12-09-console-ui-unify.md](superpowers/plans/2026-12-09-console-ui-unify.md)。
 - 実装計画: [2026-12-07-delegation-detach.md](superpowers/plans/2026-12-07-delegation-detach.md) (委譲の切り離し、grok の使用枠、Server settings の削除)。
 - シェル・更新・Child UI の設計と計画: [2026-12-08-shell-updates-child-ui-design.md](superpowers/specs/2026-12-08-shell-updates-child-ui-design.md)、[2026-12-08-shell-updates-child-ui.md](superpowers/plans/2026-12-08-shell-updates-child-ui.md)。
 
@@ -127,6 +128,8 @@ v2.2 の Chat と委譲を本番で使いながら、引っかかった所を直
 
 ### v2.5 候補
 
+- [ ] (v2.4 から持ち越し) Windows の Child の画面から、未ログインの状態で Antigravity にログインできるかを実機で確かめる (ConPTY で認証 URL を取る部分は実装済み。ログイン済みの環境でだけ確認した)。
+- [ ] (v2.4 から持ち越し) 短い返事の tok/s: 出力が 1 回で届くと生成時間が 0.5 秒未満になり、tok/s を出さない。ターン全体の時間で割る値を別に出すかを決める。
 - [ ] API キー周りの改修: 無料・互換エンドポイントのプリセット、接続ごとの複数キーの切り替え、無料枠の残量表示。公式クライアントを装う中継は ADR-0002 により入れない。
 
 ## リリース後の確認対象
