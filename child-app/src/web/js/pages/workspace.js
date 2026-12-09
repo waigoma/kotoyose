@@ -92,10 +92,12 @@ const hostOffers = () => (hostMcp.enabled ? hostMcp.catalog.offers : []);
 const hostApproved = (offer) => Object.hasOwn(hostMcp.approved, offer.name) && hostMcp.approved[offer.name] === offer.version;
 
 function mcpListButton(label, key, aside = null) {
-  return el('button', {
+  const node = el('button', {
     type: 'button', class: 'mcp-list-button', 'aria-current': selectedMcp === key ? 'true' : null,
     onclick: () => selectMcp(key),
   }, el('span', { class: 'mcp-list-name' }, label), aside);
+  node.mcpKey = key;
+  return node;
 }
 
 function mcpGroup(heading, items, emptyLine) {
@@ -108,19 +110,29 @@ function mcpGroup(heading, items, emptyLine) {
 function renderMcpList() {
   const query = byId('mcp-search').value.trim().toLowerCase();
   const shown = (name) => name.toLowerCase().includes(query);
+  // Rebuilding replaces the rows, so the row that had focus is focused again by its key.
+  const active = document.activeElement;
+  const refocus = active && Object.hasOwn(active, 'mcpKey') ? active.mcpKey : undefined;
+  const buttons = [];
+  const row = (label, key, aside) => {
+    const node = mcpListButton(label, key, aside);
+    buttons.push(node);
+    return node;
+  };
   const local = mcpEditors
     .map((editor) => [editor, mcpLabel(editor.nameInput.value)])
     .filter(([, label]) => shown(label))
-    .map(([editor, label]) => mcpListButton(label, editor));
+    .map(([editor, label]) => row(label, editor));
   const groups = [mcpGroup(text.mcpOnChild, local, mcpEditors.length ? null : text.noMcp)];
   if (hostMcp.enabled) {
-    const offers = hostOffers().filter((offer) => shown(offer.name)).map((offer) => mcpListButton(
+    const offers = hostOffers().filter((offer) => shown(offer.name)).map((offer) => row(
       offer.name, offer.name,
       el('span', { class: 'hint' }, hostApproved(offer) ? text.hostMcpApprovedStatus : text.hostMcpNeedsApproval),
     ));
     groups.push(mcpGroup(text.mcpFromHost, offers, hostOffers().length ? null : text.hostMcpEmpty));
   }
   byId('mcp-groups').replaceChildren(...groups);
+  if (refocus !== undefined) buttons.find((node) => node.mcpKey === refocus)?.focus({ preventScroll: true });
 }
 
 function selectMcp(key) {
@@ -162,11 +174,10 @@ function renderHostOffer(offer) {
     await loadHostMcp();
     message('host-mcp-message', approved ? text.hostMcpRevoked : text.hostMcpApproved);
   }));
-  const status = [
+  const status = el('div', { class: 'host-mcp-status' },
     el('span', {}, approved ? text.hostMcpApprovedStatus : text.hostMcpNeedsApproval),
     versionChanged ? el('span', { class: 'hint' }, text.hostMcpVersionChanged) : null,
-    action,
-  ];
+    action);
   const rows = propertyRows([
     { label: text.hostMcpOfferedBy, control: el('span', { class: 'mono' }, fingerprint) },
     { label: text.version, control: el('span', { class: 'mono' }, offer.version) },
@@ -196,20 +207,21 @@ function removeMcp(editor) {
 
 function addMcp(name = '', entry = { args: [] }) {
   const editor = document.createElement('fieldset');
-  editor.className = 'card card-body mcp-entry';
+  editor.className = 'mcp-entry';
   editor.hidden = true;
-  const legend = document.createElement('legend');
-  legend.className = 'row-title';
-  legend.textContent = mcpLabel(name);
+  const heading = el('h2', { class: 'card-title' }, mcpLabel(name));
   const nameField = field(text.name, name, { required: true });
+  nameField.input.setAttribute('aria-label', text.name);
   nameField.input.pattern = String.raw`[A-Za-z0-9_.\-]{1,64}`;
   nameField.input.title = text.mcpNameHint;
   nameField.input.addEventListener('input', () => {
-    legend.textContent = mcpLabel(nameField.input.value);
+    heading.textContent = mcpLabel(nameField.input.value);
     renderMcpList();
   });
   const description = field(text.description, entry.description || '');
+  description.input.setAttribute('aria-label', text.description);
   const command = field(text.command, entry.command, { required: true, mono: true });
+  command.input.setAttribute('aria-label', text.command);
   const args = policyList(entry.args, text.argument, text.addArgument, { mono: false });
   const env = kvEditor({
     value: entry.env, keyLabel: text.variableName, addLabel: text.addVariable,
@@ -218,7 +230,7 @@ function addMcp(name = '', entry = { args: [] }) {
       removeLabel: text.remove, duplicateError: text.duplicateMcpVariable,
     },
   });
-  editor.append(legend, propertyRows([
+  editor.append(heading, propertyRows([
     { label: text.name, control: nameField.input },
     { label: text.description, control: description.input },
     { label: text.command, control: command.input },
@@ -238,10 +250,17 @@ function addMcp(name = '', entry = { args: [] }) {
   return editor;
 }
 
+// The policy fieldset and the MCP editors follow the policy state; the list, search and host offers do not.
+function setPolicyEditable(editable) {
+  byId('policy-inputs').disabled = !editable;
+  byId('mcp-inputs').disabled = !editable;
+  byId('add-mcp').disabled = !editable;
+}
+
 export async function editPolicy(task) {
   if (policyBusy) return;
   policyBusy = true;
-  byId('policy-inputs').disabled = true;
+  setPolicyEditable(false);
   byId('reload-policy').disabled = true;
   renderPolicyActions();
   onPolicyChange();
@@ -250,7 +269,7 @@ export async function editPolicy(task) {
   } finally {
     policyBusy = false;
     if (!closed) {
-      byId('policy-inputs').disabled = !revision;
+      setPolicyEditable(Boolean(revision));
       byId('reload-policy').disabled = false;
       renderPolicyActions();
       onPolicyChange();
@@ -387,6 +406,7 @@ byId('reload-policy').onclick = async () => {
 
 byId('policy-form').addEventListener('input', policyEdits.markDirty);
 byId('policy-form').addEventListener('change', policyEdits.markDirty);
+byId('mcp-search').placeholder = text.searchMcpPlaceholder;
 byId('mcp-search').addEventListener('input', (event) => {
   // Searching is not a policy edit: stop the event before the policy form marks itself dirty.
   event.stopPropagation();

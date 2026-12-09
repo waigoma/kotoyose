@@ -65,9 +65,8 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 fieldset:disabled > .card, fieldset:disabled > .form-actions { opacity: 0.6; }
 .input-row { align-items: end; }
 .input-row .field { flex: 1; }
-.mcp-entry { display: grid; gap: 12px; }
+.mcp-entry { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .mcp-item { display: grid; gap: 8px; justify-items: start; }
-.mcp-item > .mcp-entry { width: 100%; }
 .mcp-list {
   display: grid;
   gap: 12px;
@@ -109,6 +108,8 @@ fieldset:disabled > .card, fieldset:disabled > .form-actions { opacity: 0.6; }
 .mcp-list-button[aria-current="true"] { background: var(--raised); }
 .mcp-list-button .hint { flex: none; }
 .mcp-editors { min-width: 0; }
+.mcp-groups { display: grid; gap: 16px; }
+.host-mcp-status { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .host-mcp-runs { display: grid; gap: 4px; }
 #idle { width: 160px; max-width: 100%; }
 

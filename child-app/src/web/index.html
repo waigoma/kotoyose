@@ -287,22 +287,6 @@
                   </div>
                 </section>
               </section>
-              <section data-section="mcp" class="form" hidden>
-                <div class="providers-layout">
-                  <nav id="mcp-list" class="mcp-list" data-aria="mcpServers">
-                    <div class="entity-list-search">
-                      <input id="mcp-search" class="input" type="search" spellcheck="false" data-aria="searchMcp">
-                    </div>
-                    <div id="mcp-groups" class="mcp-groups"></div>
-                    <div class="form-actions"><button type="button" class="btn btn-sm" id="add-mcp" data-text="addMcp"></button></div>
-                  </nav>
-                  <div class="mcp-editors form">
-                    <div id="mcp" class="form"></div>
-                    <div id="host-mcp-offers" class="form" hidden></div>
-                    <p id="host-mcp-message" role="status"></p>
-                  </div>
-                </div>
-              </section>
               <section data-section="settings/session-history" class="form" hidden>
                 <section class="card sandbox-card" aria-labelledby="session-import-title">
                   <div class="card-head"><h2 class="card-title" id="session-import-title" data-text="sessionImport"></h2></div>
@@ -321,6 +305,24 @@
                 </section>
               </section>
             </fieldset>
+          <section data-section="mcp" class="form" hidden>
+            <div class="providers-layout">
+              <nav id="mcp-list" class="mcp-list" data-aria="mcpServers">
+                <div class="entity-list-search">
+                  <input id="mcp-search" class="input" type="search" spellcheck="false" data-aria="searchMcp">
+                </div>
+                <div id="mcp-groups" class="mcp-groups"></div>
+                <div class="form-actions"><button type="button" class="btn btn-sm" id="add-mcp" data-text="addMcp" disabled></button></div>
+              </nav>
+              <div class="mcp-editors form">
+                <fieldset id="mcp-inputs" class="form" disabled>
+                  <div id="mcp" class="form"></div>
+                </fieldset>
+                <div id="host-mcp-offers" class="form" hidden></div>
+                <p id="host-mcp-message" role="status"></p>
+              </div>
+            </div>
+          </section>
           </form>
           <div class="actions">
             <button type="button" class="btn btn-sm" id="reload-policy" data-text="reload"></button>

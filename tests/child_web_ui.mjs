@@ -722,6 +722,7 @@ test('the From the host group appears only while host MCP is enabled', async () 
 
 test('New MCP server adds an entry and selects it under the name typed', async () => {
   const ui = await mcpFixture();
+  assert.equal(ui.elements.get('add-mcp').textContent, 'New MCP server');
   ui.elements.get('add-mcp').onclick();
   const [name, , command] = mcpEditor(ui).all('input');
   assert.equal(mcpEntries(ui).length, 1);
@@ -806,6 +807,65 @@ test('a host offer editor shows its status and Approve posts the reviewed versio
   assert.deepEqual(posts, [{ fingerprint, name: 'search', version, approve: true }]);
   assert.match(ui.elements.get('host-mcp-offers').textContent, /approved/);
   assert.equal(ui.elements.get('host-mcp-offers').all('button')[0].textContent, 'Revoke approval');
+});
+
+test('local MCP editor inputs carry their field names and each editor has a heading', async () => {
+  const policy = { ...emptyPolicy, mcp: { alpha: { command: 'node', args: [], env: {} } } };
+  const ui = await mcpFixture({ policy });
+  const [name, description, command] = mcpEditor(ui).all('input');
+  assert.deepEqual([name, description, command].map((node) => node.getAttribute('aria-label')), ['Name', 'Description', 'Command']);
+  assert.equal(mcpEditor(ui).all('h2')[0].textContent, 'alpha');
+  assert.equal(ui.elements.get('mcp-search').placeholder, 'Search MCP servers…');
+});
+
+test('selecting an MCP entry keeps keyboard focus on its list row', async () => {
+  const policy = { ...emptyPolicy, mcp: {
+    alpha: { command: 'node', args: [], env: {} },
+    beta: { command: 'node', args: [], env: {} },
+  } };
+  const ui = await mcpFixture({ policy });
+  mcpEntries(ui)[1].focus();
+  await mcpEntries(ui)[1].fire('click');
+  const focused = document.activeElement;
+  assert.equal(focused.className, 'mcp-list-button');
+  assert.equal(focused.all('span')[0].textContent, 'beta');
+  assert.equal(focused.getAttribute('aria-current'), 'true');
+});
+
+test('host offers stay usable when the policy fails to load', async () => {
+  const fingerprint = 'a'.repeat(64);
+  const version = 'b'.repeat(64);
+  const posts = [];
+  const ui = await browser(({ path, method, body }) => {
+    if (path === '/api/session') return [200, { token: 'session-token' }];
+    if (path === '/api/status') return [200, status];
+    if (path === '/api/components') return [200, emptyComponents];
+    if (path === '/api/policy') return [500, { error: 'Policy unavailable.' }];
+    assert.equal(path, '/api/host-mcp');
+    if (method === 'POST') {
+      posts.push(body);
+      return [200, { saved: true }];
+    }
+    return [200, { enabled: true, approved: {}, catalog: { fingerprint, offers: [{ name: 'search', description: 'Search docs', tools: ['lookup'], version }] } }];
+  });
+  await flush();
+  await ui.select('mcp');
+  await flush();
+  const inside = (node, id) => {
+    for (let current = node; current; current = current.parentElement) if (current === ui.elements.get(id)) return true;
+    return false;
+  };
+  assert.equal(ui.elements.get('policy-inputs').disabled, true);
+  assert.equal(ui.elements.get('mcp-inputs').disabled, true);
+  assert.equal(ui.elements.get('add-mcp').disabled, true);
+  assert.equal(inside(ui.elements.get('mcp-search'), 'policy-inputs'), false);
+  const approve = ui.elements.get('host-mcp-offers').all('button')[0];
+  assert.equal(inside(approve, 'policy-inputs'), false);
+  assert.equal(inside(approve, 'mcp-inputs'), false);
+  assert.equal(approve.disabled, false);
+  await approve.fire('click');
+  await flush();
+  assert.deepEqual(posts, [{ fingerprint, name: 'search', version, approve: true }]);
 });
 
 test('Workspace shows a published stdio command as information only', async () => {
