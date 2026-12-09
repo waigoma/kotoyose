@@ -124,6 +124,118 @@ async fn call_api(
 }
 
 #[tokio::test]
+async fn folders_lists_home_without_a_path() {
+    const PROFILE: &str = "KOTOYOSE_FOLDERS_TEST_PROFILE";
+    if std::env::var_os(PROFILE).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        for name in ["a", "b"] {
+            std::fs::create_dir(home.path().join(name)).unwrap();
+        }
+        std::fs::write(home.path().join("file"), "").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "web::tests::folders_lists_home_without_a_path",
+                "--nocapture",
+            ])
+            .env(PROFILE, home.path())
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    let home = PathBuf::from(std::env::var_os(PROFILE).unwrap())
+        .canonicalize()
+        .unwrap();
+    let (access, _, app) = test_router(PathBuf::new());
+    let now = Instant::now();
+    let code = access.issue(now).unwrap();
+    let token = access.exchange(&code, now).unwrap().unwrap();
+    let response = call_api(&app, &access, &token, "/api/folders", None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let shown = kotoyose_runtime::folders::shown;
+    assert_eq!(
+        body_json(response).await,
+        json!({
+            "path": shown(&home),
+            "parent": home.parent().map(shown),
+            "directories": [
+                { "name": "a", "path": shown(&home.join("a")) },
+                { "name": "b", "path": shown(&home.join("b")) },
+            ],
+            "truncated": false,
+        }),
+    );
+}
+
+#[tokio::test]
+async fn folders_lists_a_path_and_its_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().canonicalize().unwrap();
+    let path = parent.join("sample workspace");
+    std::fs::create_dir_all(path.join("nested")).unwrap();
+    let shown = kotoyose_runtime::folders::shown;
+    let mut url = reqwest::Url::parse("http://child.test/api/folders").unwrap();
+    url.query_pairs_mut().append_pair("path", &shown(&path));
+    let uri = format!("{}?{}", url.path(), url.query().unwrap());
+
+    let (access, _, app) = test_router(PathBuf::new());
+    let now = Instant::now();
+    let code = access.issue(now).unwrap();
+    let token = access.exchange(&code, now).unwrap().unwrap();
+    let response = call_api(&app, &access, &token, &uri, None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        body_json(response).await,
+        json!({
+            "path": shown(&path),
+            "parent": shown(&parent),
+            "directories": [{ "name": "nested", "path": shown(&path.join("nested")) }],
+            "truncated": false,
+        }),
+    );
+}
+
+#[tokio::test]
+async fn folders_rejects_relative_dotdot_and_unc() {
+    let (access, _, app) = test_router(PathBuf::new());
+    let now = Instant::now();
+    let code = access.issue(now).unwrap();
+    let token = access.exchange(&code, now).unwrap().unwrap();
+    for path in ["work", "/tmp/../x", "//srv/share", r"\\srv\share"] {
+        let mut url = reqwest::Url::parse("http://child.test/api/folders").unwrap();
+        url.query_pairs_mut().append_pair("path", path);
+        let uri = format!("{}?{}", url.path(), url.query().unwrap());
+        let response = call_api(&app, &access, &token, &uri, None).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert!(body_json(response).await["error"].is_string(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn folders_requires_a_session() {
+    let (access, _, app) = test_router(PathBuf::new());
+    let response = app
+        .oneshot(
+            Request::get("/api/folders")
+                .header(header::HOST, &access.host)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn serves_the_mark_as_favicon_under_a_policy_that_allows_it() {
     let (access, _, app) = test_router(PathBuf::new());
     let response = app

@@ -20,10 +20,20 @@
         <nav id="main-nav" data-aria="mainNavigation">
           <ul class="nav-list">
             <li><button type="button" class="nav-link" data-page="overview" aria-current="page" data-text="overview"></button></li>
-            <li><button type="button" class="nav-link" data-page="providers"><span data-text="providers"></span><span id="provider-attention-count" class="nav-count" hidden></span></button></li>
-            <li><button type="button" class="nav-link" data-page="mcp" data-text="mcpServers"></button></li>
-            <li><button type="button" class="nav-link" data-page="folders" data-text="folders"></button></li>
           </ul>
+          <div class="nav-section">
+            <div class="nav-section-label" data-text="navModels"></div>
+            <ul class="nav-list is-grouped">
+              <li><button type="button" class="nav-link" data-page="providers"><span data-text="providers"></span><span id="provider-attention-count" class="nav-count" hidden></span></button></li>
+            </ul>
+          </div>
+          <div class="nav-section">
+            <div class="nav-section-label" data-text="navLibrary"></div>
+            <ul class="nav-list is-grouped">
+              <li><button type="button" class="nav-link" data-page="mcp" data-text="mcpServers"></button></li>
+              <li><button type="button" class="nav-link" data-page="folders" data-text="folders"></button></li>
+            </ul>
+          </div>
         </nav>
         <div class="sidebar-bar" id="settings-sidebar-head" hidden>
           <button type="button" class="nav-link" id="settings-back" data-text="settingsBack"></button>

@@ -128,7 +128,7 @@ test('settings_sections_show_only_their_controls', async () => {
     ['updates', 'Updates', 'update-card'],
     ['startup', 'Startup', 'idle-form', 'autostart-form'],
     ['sandbox', 'Sandbox', 'codex-sandbox'],
-    ['folders', 'Folders', 'roots'],
+    ['folders', 'Workspaces', 'roots'],
     ['local-llms', 'Local LLMs', 'local-llm'],
     ['mcp', 'MCP servers', 'mcp', 'host-mcp-card'],
     ['session-history', 'Session history', 'session-import-sources', 'session-import-origin-hint'],
@@ -1456,6 +1456,17 @@ test('folders_and_mcp_are_main_nav_pages_not_settings', async () => {
   const ui = await browser(navReply);
   await flush();
   assert.deepEqual(pagesIn('main-nav'), ['overview', 'providers', 'mcp', 'folders']);
+  const nav = ui.elements.get('main-nav');
+  const navItems = (section) => section.all('button').map(({ dataset, textContent }) =>
+    [dataset.page, textContent]);
+  assert.deepEqual(nav.children.map((group) => [
+    group.all('div').find((node) => node.className === 'nav-section-label')?.textContent,
+    navItems(group),
+  ]), [
+    [undefined, [['overview', 'Overview']]],
+    ['Models', [['providers', 'Providers']]],
+    ['Library', [['mcp', 'MCP servers'], ['folders', 'Workspaces']]],
+  ]);
   assert.deepEqual(pagesIn('settings-nav'), [
     'settings/connection', 'settings/updates', 'settings/startup',
     'settings/sandbox', 'settings/local-llms', 'settings/session-history', 'settings/logs',
@@ -1467,7 +1478,7 @@ test('folders_and_mcp_are_main_nav_pages_not_settings', async () => {
   assert.equal(ui.visible('settings-nav'), false);
   assert.equal(ui.visible('settings'), true);
   assert.equal(ui.visible('policy-actions'), true);
-  assert.equal(ui.elements.get('settings-title').textContent, 'Folders');
+  assert.equal(ui.elements.get('settings-title').textContent, 'Workspaces');
   assert.equal(ui.visible('roots'), true);
   assert.equal(ui.visible('host-mcp-card'), false);
   await ui.select('mcp');
@@ -1477,6 +1488,91 @@ test('folders_and_mcp_are_main_nav_pages_not_settings', async () => {
   assert.equal(ui.visible('roots'), false);
   assert.equal(ui.visible('mcp'), true);
   assert.equal(ui.visible('policy-actions'), true);
+});
+
+test('choosing a workspace folder updates only its row and marks the policy dirty', async () => {
+  const ui = await browser((request) => {
+    if (request.path === '/api/policy') {
+      return [200, policyRead({ ...emptyPolicy, workspace_roots: ['/work', '/srv/demo'] })];
+    }
+    if (request.path === '/api/folders?path=%2Fwork') {
+      assert.equal(request.authorization, 'Bearer session-token');
+      return [200, {
+        path: '/work', parent: '/', directories: [{ name: 'demo', path: '/work/demo' }],
+        truncated: false,
+      }];
+    }
+    if (request.path === '/api/folders?path=%2Fwork%2Fdemo') {
+      return [200, { path: '/work/demo', parent: '/work', directories: [], truncated: false }];
+    }
+    return navReply(request);
+  });
+  await flush();
+  await ui.select('folders');
+  await flush();
+  const roots = ui.elements.get('roots');
+  const browse = roots.all('button').filter((item) => item.textContent === 'Browse…');
+  const values = () => roots.all('input').map((item) => item.value);
+  assert.equal(browse.length, 2);
+  const choosing = browse[0].fire('click');
+  await flush();
+  const [dialog] = document.body.all('dialog');
+  assert.ok(dialog);
+  assert.match(dialog.textContent, /on this machine/);
+  await findButton(dialog, 'demo').fire('click');
+  assert.equal(dialog.all('input')[0].value, '/work/demo');
+  assert.deepEqual(values(), ['/work', '/srv/demo']);
+  assert.equal(ui.visible('policy-unsaved'), false);
+  const choose = findButton(dialog, 'Choose this folder');
+  assert.equal(choose.disabled, false);
+  await choose.fire('click');
+  await choosing;
+  await flush();
+  assert.equal(dialog.isConnected, false);
+  assert.deepEqual(values(), ['/work/demo', '/srv/demo']);
+  assert.equal(ui.visible('policy-unsaved'), true);
+  assert.equal(ui.elements.get('save-policy').disabled, false);
+});
+
+test('workspace Browse opens at home for an unusable saved path and dismissing preserves the policy', async () => {
+  for (const [draft, attempted, dismissal] of [
+    ['~/work', [], 'Cancel'],
+    ['work', [], 'Escape'],
+    ['/work/missing', ['/api/folders?path=%2Fwork%2Fmissing'], '✕'],
+  ]) {
+    const ui = await browser((request) => {
+      if (request.path === '/api/policy') {
+        return [200, policyRead({ ...emptyPolicy, workspace_roots: [draft] })];
+      }
+      if (attempted.includes(request.path)) return [404, { error: 'directory does not exist' }];
+      if (request.path === '/api/folders') {
+        return [200, { path: '/work', parent: '/', directories: [], truncated: false }];
+      }
+      return navReply(request);
+    });
+    await flush();
+    await ui.select('folders');
+    await flush();
+    const roots = ui.elements.get('roots');
+    const browse = findButton(roots, 'Browse…');
+    assert.ok(browse);
+    const choosing = browse.fire('click');
+    await flush();
+    const [dialog] = document.body.all('dialog');
+    assert.ok(dialog);
+    assert.equal(dialog.all('input')[0].value, '/work');
+    assert.deepEqual(ui.requests.map(({ path }) => path).filter((path) => path.startsWith('/api/folders')),
+      [...attempted, '/api/folders']);
+    if (dismissal === 'Escape') {
+      await dialog.fire('keydown', { key: 'Escape', stopPropagation() {}, preventDefault() {} });
+    } else {
+      await findButton(dialog, dismissal).fire('click');
+    }
+    await choosing;
+    assert.equal(dialog.isConnected, false);
+    assert.equal(roots.all('input')[0].value, draft);
+    assert.equal(ui.visible('policy-unsaved'), false);
+  }
 });
 
 test('legacy settings/mcp and settings/folders keys open the main-nav pages', async () => {
@@ -1528,7 +1624,7 @@ test('unsaved policy edits move freely between folders, MCP, and Settings policy
 
 test('every Child page shares one centred width and the overview keeps no private width', () => {
   const css = asset('style.css');
-  assert.match(css, /^\.child \.page \{ width: 100%; max-width: 880px; margin-inline: auto; \}$/m);
+  assert.match(css, /^\.child \.page \{ width: 100%; max-width: 1280px; margin-inline: auto; \}$/m);
   assert.doesNotMatch(css, /#overview \{[^}]*max-width/);
   assert.doesNotMatch(css, /^#(?:settings|providers|folders|mcp)\s*\{[^}]*max-width/m);
 });
@@ -1552,6 +1648,7 @@ test('sidebar foot truncates the connection text inside the sidebar and keeps th
 });
 
 test("desktop Providers keeps its header and messages outside the pane scroll areas", () => {
+  assert.match(asset('style.css'), /^\.providers-layout \{[^}]*grid-template-columns: minmax\(0, 220px\) minmax\(0, 1fr\);/m);
   const desktop = asset('style.css').match(/@media \(min-width: 960px\) \{([\s\S]*?)^\}/m)?.[1] ?? '';
   assert.match(desktop, /\.child \.main:has\(> #providers:not\(\[hidden\]\)\)\s*\{[^}]*height: 100dvh;[^}]*overflow: hidden;/);
   assert.match(desktop, /#providers\s*\{[^}]*display: flex;[^}]*flex-direction: column;/);

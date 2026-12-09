@@ -1,8 +1,10 @@
 import { text } from '../text.js';
-import { byId, button, confirmAction, field, message } from '../view.js';
+import { byId, button, confirmAction, element, field, message } from '../view.js';
+import { childFolderLoader } from '../folders.js';
 import { api, closed, operate } from '../session.js';
 import { activePage, selectPage } from '../nav.js';
 import { card } from '../console/components/card.js';
+import { openFolderDialog } from '../console/components/folder-dialog.js';
 import { kvEditor } from '../console/components/kv-editor.js';
 import { listEditor } from '../console/components/list-editor.js';
 import { emptyState } from '../console/components/states.js';
@@ -28,11 +30,39 @@ const policyEdits = (() => {
 export const isPolicyDirty = policyEdits.isDirty;
 let roots;
 
-function policyList(value, itemLabel, addLabel, { required = false, mono = true, emptyText = '' } = {}) {
+function policyList(value, itemLabel, addLabel, { required = false, mono = true, emptyText = '', renderInput } = {}) {
   return listEditor({
     value, itemLabel, addLabel, required, mono, keepEmpty: true,
-    placeholder: itemLabel, emptyText, removeLabel: text.remove,
+    placeholder: itemLabel, emptyText, removeLabel: text.remove, renderInput,
   });
+}
+
+function workspacePathInput(input) {
+  const browse = button(text.browse, async () => {
+    if (closed || browse.getAttribute('aria-expanded') === 'true') return;
+    const typed = input.value.trim();
+    const initialPath = /^(?:\/(?!\/)|[A-Za-z]:[\\/])/.test(typed) ? typed : undefined;
+    browse.focus();
+    browse.setAttribute('aria-expanded', 'true');
+    try {
+      const path = await openFolderDialog({
+        where: text.browseThisMachine, loader: childFolderLoader(), initialPath, startLabel: text.folderHome,
+      });
+      if (path === null || closed || !input.isConnected) return;
+      input.value = path;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    } finally {
+      browse.setAttribute('aria-expanded', 'false');
+    }
+  });
+  browse.setAttribute('aria-haspopup', 'dialog');
+  browse.setAttribute('aria-expanded', 'false');
+  const wrapper = element('div', 'path-picker');
+  const row = element('div', 'inline-form');
+  row.append(input, browse);
+  wrapper.append(row);
+  return wrapper;
 }
 
 async function confirmPolicyDiscard() {
@@ -177,7 +207,7 @@ export async function loadPolicy() {
 
 function renderPolicy(policy) {
   roots = policyList(policy.workspace_roots, text.absolutePath, text.addWorkspaceFolder, {
-    required: true, emptyText: text.noWorkspaceFolders,
+    required: true, emptyText: text.noWorkspaceFolders, renderInput: workspacePathInput,
   });
   byId('roots').replaceChildren(roots.node);
   for (const id of ['mcp', 'local-llm']) byId(id).replaceChildren();

@@ -267,7 +267,7 @@ summary.card-head:focus-visible { outline-offset: -3px; }
 }
 
 #overview { gap: 24px; }
-.child .page { width: 100%; max-width: 880px; margin-inline: auto; }
+.child .page { width: 100%; max-width: 1280px; margin-inline: auto; }
 .overview-section { display: grid; gap: 8px; }
 #overview-login-problems:empty { display: none; }
 .overview-heading {
@@ -315,7 +315,7 @@ button.overview-provider-row:hover:enabled { background: var(--card); }
 .overview-facts dt { color: var(--text-2); }
 .providers-layout {
   display: grid;
-  grid-template-columns: minmax(0, 220px) minmax(0, 720px);
+  grid-template-columns: minmax(0, 220px) minmax(0, 1fr);
   align-items: start;
   gap: 24px;
 }
