@@ -54,6 +54,8 @@
 
 /* ── models list and editor ── */
 
+.model-notices { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.model-notices:has(> .hint:only-child:empty) { display: none; }
 .model-secondary {
   display: flex;
   align-items: center;
