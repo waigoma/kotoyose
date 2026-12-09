@@ -151,14 +151,22 @@ test("the MCP tools toggle sits at its label's width, not the card's", () => {
   assert.match(rule(components, ".probe-toggle"), /align-self: flex-start;/);
 });
 
+test("split panes contain absolutely positioned accessible row labels at every width", () => {
+  const globalRules = base.slice(0, base.indexOf("@media (min-width: 960px)"));
+  assert.match(rule(globalRules, ".sr-only"), /position: absolute;/);
+  for (const pane of [".entity-list-pane", ".entity-detail-pane"]) {
+    assert.match(rule(globalRules, pane), /position: relative;/);
+  }
+});
+
 test("desktop split pages keep the header outside two independently scrolling panes", () => {
   const desktop = base.match(/@media \(min-width: 960px\) \{([\s\S]*?)^\}/m)?.[1] ?? "";
   const main = rule(desktop, ".main--split");
   assert.match(main, /height: 100dvh;/);
   assert.match(main, /overflow: hidden;/);
-  const extra = rule(desktop, ".main--split > .entity-split-extra");
-  assert.match(extra, /max-height: 33%;/);
-  assert.match(extra, /overflow-y: auto;/);
+  const abovePanes = rule(desktop, ".main--split > .entity-split-extra,\n  .main--split > .entity-split-notices");
+  assert.match(abovePanes, /max-height: 33%;/);
+  assert.match(abovePanes, /overflow-y: auto;/);
   const split = rule(desktop, ".entity-split");
   assert.match(split, /flex: 1;/);
   assert.match(split, /min-height: 0;/);

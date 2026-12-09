@@ -137,7 +137,8 @@ export async function entityPage(main, context, options) {
       el("div", { class: "entity-list-search" }, search, listActions), listSlot), detailPane);
   main.classList.add("main--split");
   extra?.classList?.add("entity-split-extra");
-  append(main, [pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }), notices, extra, content]);
+  const noticeSlot = notices.some(Boolean) ? el("div", { class: "entity-split-notices" }, notices) : null;
+  append(main, [pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }), noticeSlot, extra, content]);
   if (!selected) {
     if (autoSelect && visible.length && typeof matchMedia === "function" && matchMedia("(min-width: 960px)").matches) {
       const first = listSlot.querySelector("a");
