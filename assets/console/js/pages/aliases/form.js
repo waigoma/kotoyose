@@ -2,7 +2,6 @@
 
 import { el } from "../../core/dom.js";
 import { effortStepsFor } from "../../core/model-catalog.js";
-import { tagColor } from "../../core/tag-view.js";
 import { checkbox, segmentedControl, selectInput, textInput } from "../../components/form.js";
 import { descriptionField, itemList, pickerButton, propertyRows } from "../../components/settings-parts.js";
 import { pathPicker } from "../../components/path-picker.js";
@@ -11,25 +10,25 @@ import { pathListEditor } from "../../components/path-list-editor.js";
 import { SKILLS_MODES, SKILLS_MODE_SHORT_LABELS } from "../../core/skills-modes.js";
 import { APPROVAL_NAMES } from "../chat/selection/selection-model.js";
 import { presetChoices } from "../library-components/component-model.js";
-import { effortLabel, findModel, modelChoices, modelLabel } from "../../components/model-label.js";
+import { effortLabel } from "../../components/model-label.js";
+import { composeModelField, flatModelField } from "./model-field.js";
 import { ALIAS_FORMS, aliasFormOf, composeAliasBody, flatAliasBody } from "./alias-model.js";
 import { ALIAS_REFERENCES, aliasUses, referenceEntries } from "./uses.js";
 
 const FLAT = ["flat"];
 const COMPOSE = ["compose"];
 const BOTH = ["flat", "compose"];
-const OTHER_MODEL = { value: "__other__", label: "Other…" };
 const choices = (values) => values.map((value) => ({ value, label: value }));
 const change = (node) => node.dispatchEvent(new Event("change", { bubbles: true }));
 
-function inputControl(label, value, { number = false, nullable = true, placeholder = null } = {}) {
+function inputControl(label, value, { number = false, placeholder = null } = {}) {
   const input = textInput(value ?? "", {
     "aria-label": label,
     type: number ? "number" : "text", min: number ? 0 : null, placeholder,
   }, { mono: !number });
   return { node: input, input, read: () => {
     const raw = input.value.trim();
-    return !raw && nullable ? null : number ? Number(raw) : raw;
+    return !raw ? null : number ? Number(raw) : raw;
   } };
 }
 
@@ -47,51 +46,6 @@ function segments(label, initial, options) {
   };
   update(options);
   return { node, read: () => value, update };
-}
-
-function modelChip(option, catalog) {
-  const family = findModel(catalog, option.value)?.family;
-  if (!family) return option.label;
-  const { bg, fg } = tagColor(family);
-  const chip = el("span", { class: "chip" }, option.label);
-  chip.style.background = bg;
-  chip.style.color = fg;
-  return chip;
-}
-
-function flatModelControl(initial, connection, models, onChange, preferFirst = false) {
-  const custom = inputControl("Model", "", { nullable: false });
-  const options = [];
-  // A new alias follows the first offered model until the user picks or types one.
-  let auto = preferFirst && !initial;
-  const pick = pickerButton({ label: "Model", value: OTHER_MODEL.value, options, onChange: (next) => { auto = false; onChange(next); } });
-  const node = el("div", { class: "inline-row" }, connection.node, pick, custom.node);
-  const isOther = () => pick.value === OTHER_MODEL.value;
-  const update = (selected = isOther() ? null : pick.value) => {
-    const name = connection.read();
-    // Flat aliases choose explicitly from the provider's connections before compose preferences apply.
-    const served = models.filter((model) => model.connection_options?.includes(name)
-      ?? model.connections?.some((candidate) => candidate.name === name));
-    const offered = [...new Map(served.map((model) => [model.model, {
-      value: model.model, label: modelLabel(model), ref: model.model_ref,
-    }])).values()];
-    options.splice(0, options.length, ...offered, OTHER_MODEL);
-    if (auto) selected = offered[0]?.value ?? null;
-    const hasSelection = offered.some(({ value }) => value === selected);
-    if (selected && !hasSelection) custom.input.value = selected;
-    pick.setValue(hasSelection ? selected : OTHER_MODEL.value);
-    pick.hidden = offered.length === 0;
-  };
-  const show = (active) => {
-    const visible = active && isOther();
-    custom.input.hidden = !visible;
-    if (visible) custom.input.setAttribute("required", "");
-    else custom.input.removeAttribute("required");
-  };
-  custom.input.addEventListener("input", () => { auto = false; });
-  update(initial);
-  const modelRef = () => options.find(({ value }) => value === pick.value)?.ref;
-  return { node, read: () => isOther() ? custom.read() : pick.value, modelRef, update, show };
 }
 
 function workingDirectoryPicker(input, place) {
@@ -122,26 +76,22 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
     const node = checkbox(value[key], { "aria-label": label });
     return register(FLAT, key, { node, read: () => node.checked });
   };
-  const picker = (modes, key, label, initial, options, onChange = () => {}, render) => {
-    const node = pickerButton({ label, value: initial, options, onChange, render });
+  const picker = (modes, key, label, initial, options, onChange = () => {}) => {
+    const node = pickerButton({ label, value: initial, options, onChange });
     return register(modes, key, { node, read: () => node.value });
   };
   const description = descriptionField(value.description);
   register(BOTH, "description", { node: description, read: () => description.value.trim() || null });
-  const connections = Object.keys(config.connections || {});
   const toolsets = [...new Set([...(catalog?.toolsets || []).map(({ name }) => name), ...Object.keys(config.toolsets || {})])];
   const selectedToolset = () => {
     const name = toolset.read();
     const entry = config.toolsets?.[name] ?? catalog?.toolsets?.find((item) => item.name === name);
     return name ? { ...entry, name } : null;
   };
-  const models = modelChoices(catalog);
   const places = choices((catalog?.places || []).map(({ name }) => name));
-  const model = picker(COMPOSE, "model", "Model", compose.model ?? models[0]?.value ?? "", models,
-    () => { effort.update(effortOptions(composeSteps()), ""); showForm(current); }, (option) => modelChip(option, catalog));
-  const connection = picker(FLAT, "connection", "Connection", value.connection || connections[0] || "", choices(connections),
-    () => { flatModel.update(); updateFlatThinking(); });
-  const flatModel = register(FLAT, "model", flatModelControl(value.model, connection, catalog?.models || [], updateFlatThinking, isNew));
+  const model = register(COMPOSE, "model", composeModelField(compose.model, catalog,
+    () => { effort.update(effortOptions(composeSteps()), ""); showForm(current); }));
+  const flatModel = register(FLAT, "model", flatModelField(value, config, catalog, isNew, updateFlatThinking));
   const namedPlace = picker(COMPOSE, "named_place", "Named place", compose.place ?? places[0]?.value ?? "", places);
   const place = picker(FLAT, "place", "Place", value.place || "local", choices(["local", "isolated", ...children.map(({ name }) => `child:${name}`)]),
     (next) => {
@@ -156,18 +106,12 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
 
   const effortOptions = (steps) => [{ value: "", label: "Default" }, ...steps.map((value) => ({ value, label: effortLabel(value) }))];
   const composeSteps = () => effortStepsFor(catalog, model.read());
-  const flatSteps = () => {
-    const ref = flatModel.modelRef();
-    if (ref) return effortStepsFor(catalog, ref);
-    const driver = config.connections?.[connection.read()]?.driver;
-    return catalog?.effort_steps?.[driver] ?? [];
-  };
   function updateFlatThinking() {
-    reasoning.update(effortOptions(flatSteps()));
+    reasoning.update(effortOptions(flatModel.steps()));
     showForm(current);
   }
   const effort = segments("Thinking", compose.effort ?? "", effortOptions(composeSteps()));
-  const reasoning = segments("Thinking", value.reasoning_effort || "", effortOptions(flatSteps()));
+  const reasoning = segments("Thinking", value.reasoning_effort || "", effortOptions(flatModel.steps()));
   const composeEffort = register(COMPOSE, "effort", effort);
   const flatEffort = register(FLAT, "reasoning_effort", { ...reasoning, read: () => reasoning.read() || null });
 
@@ -221,7 +165,7 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
   };
   const thinkingRows = [
     row("Thinking", composeEffort, effort.node, () => composeSteps().length > 0 || !!effort.read()),
-    row("Thinking", flatEffort, reasoning.node, () => flatSteps().length > 0 || !!reasoning.read()),
+    row("Thinking", flatEffort, reasoning.node, () => flatModel.steps().length > 0 || !!reasoning.read()),
   ];
   const sections = [
     propertyRows([{ label: "Tools from", control: formSwitch }]),
@@ -251,7 +195,7 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
 
   const body = () => {
     const entries = controls.filter(({ modes }) => modes.includes(current)).map(({ key, read }) => [key, read()]);
-    if (current === "flat") return flatAliasBody(entries);
+    if (current === "flat") return flatAliasBody([...entries, ["connection", flatModel.connection()]]);
     const { named_place, compose_approval, ...fields } = Object.fromEntries(entries);
     const result = composeAliasBody({ ...fields, place: named_place, approval: compose_approval });
     // The shared builder omits Default. Keep an explicit null from the saved reference.

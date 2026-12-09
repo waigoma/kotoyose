@@ -56,13 +56,71 @@ test("searchMenu filters and groups by tag", async () => {
   const { searchMenu } = await parts();
   const anchor = el("button");
   body.append(anchor);
-  const menu = searchMenu({ anchor, options, selected: [], multiple: false, onPick() {} });
+  const menu = searchMenu({
+    anchor, options: [...options, { value: "d", label: "Delete" }], onPick() {},
+  });
+  const headings = menu.node.all("div").filter((node) => node.className === "search-menu-group");
+  assert.deepEqual(headings.map((node) => node.textContent), ["# coding", "# other", "# untagged"]);
+  const ids = headings.map((node) => node.getAttribute("id"));
+  assert.equal(new Set(ids).size, headings.length);
+  for (const heading of headings) {
+    const id = heading.getAttribute("id");
+    assert.ok(id);
+    assert.equal(heading.parent.getAttribute("role"), "group");
+    assert.equal(heading.parent.getAttribute("aria-labelledby"), id);
+    assert.equal(heading.parent.getAttribute("aria-label"), null);
+  }
+  assert.equal(byClass(menu.node, "div", "search-menu-ungrouped"), undefined);
   const input = menu.node.querySelector("input");
   input.value = "re";
   await input.fire("input");
   assert.deepEqual(menu.node.all("button").map((item) => item.querySelector("span").textContent), ["Read", "Write"]);
   assert.equal(byClass(menu.node, "div", "search-menu-group").textContent, "# coding");
   menu.close();
+});
+
+test("searchMenu searches across named groups, hides empty groups, and keeps ungrouped actions", async () => {
+  const { body } = installFakeDom();
+  const { searchMenu } = await parts();
+  const anchor = el("button");
+  body.append(anchor);
+  const picks = [];
+  const menu = searchMenu({ anchor, options: [
+    { value: "other", label: "Other…" },
+    { value: "a", label: "Opus", group: "Claude Code" },
+    { value: "b", label: "Opus", group: "Antigravity" },
+    { value: "c", label: "Gemini", group: "Antigravity" },
+  ], onPick: (value) => picks.push(value) });
+  const headings = () => menu.node.all("div").filter((node) => node.className === "search-menu-group")
+    .map((node) => node.textContent);
+  const labels = () => menu.node.all("button").map((node) => node.querySelector("span").textContent);
+  const search = menu.node.querySelector("input");
+  const filter = async (query) => { search.value = query; await search.fire("input"); };
+  const ungrouped = byClass(menu.node, "div", "search-menu-ungrouped");
+  assert.ok(ungrouped);
+  assert.equal(ungrouped.parent.children.at(-1), ungrouped);
+  assert.equal(button(ungrouped, "Other…").parent, ungrouped);
+  assert.deepEqual(labels(), ["Opus", "Opus", "Gemini", "Other…"]);
+  await filter("opus");
+  assert.deepEqual(headings(), ["Claude Code", "Antigravity"]);
+  assert.deepEqual(labels(), ["Opus", "Opus"]);
+  await filter("ANTIGRAVITY");
+  assert.deepEqual(headings(), ["Antigravity"]);
+  assert.deepEqual(labels(), ["Opus", "Gemini"]);
+  const heading = byClass(menu.node, "div", "search-menu-group");
+  const headingId = heading.getAttribute("id");
+  assert.ok(headingId);
+  assert.equal(heading.parent.getAttribute("role"), "group");
+  assert.equal(heading.parent.getAttribute("aria-labelledby"), headingId);
+  assert.equal(heading.parent.getAttribute("aria-label"), null);
+  await filter("missing");
+  assert.deepEqual(headings(), []);
+  assert.match(menu.node.textContent, /No matches/);
+  await filter("other");
+  assert.deepEqual(headings(), []);
+  assert.equal(byClass(menu.node, "div", "search-menu-ungrouped"), undefined);
+  await button(menu.node, "Other…").click();
+  assert.deepEqual(picks, ["other"]);
 });
 
 test("searchMenu keeps the check attached while toggling a selected option", async () => {
@@ -96,6 +154,7 @@ test("searchMenu keeps untagged options flat and in order", async () => {
   body.append(anchor);
   const menu = searchMenu({ anchor, options: [{ value: "z", label: "Last" }, { value: "a", label: "First" }], onPick() {} });
   assert.equal(byClass(menu.node, "div", "search-menu-group"), undefined);
+  assert.equal(byClass(menu.node, "div", "search-menu-ungrouped"), undefined);
   assert.deepEqual(menu.node.all("button").map((item) => item.querySelector("span").textContent), ["Last", "First"]);
   menu.close();
 });

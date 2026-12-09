@@ -93,3 +93,13 @@
 .combo-step-effort { color: var(--text-3); }
 .combo-arrow { color: var(--text-3); font-size: 11px; }
 .row-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.alias-model-row {
+  flex-wrap: wrap;
+}
+.alias-model-row > .picker-button {
+  max-width: 100%;
+}
+.alias-model-row > .input {
+  flex: 1 1 10rem;
+  min-width: min(10rem, 100%);
+}

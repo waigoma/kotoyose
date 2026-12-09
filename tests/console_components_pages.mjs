@@ -749,6 +749,54 @@ test("alias_form_compose_mode_saves_compose_only: A toolset saves the reference 
   }]]);
 });
 
+test("compose groups identical model names by provider and saves the selected reference", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const catalog = { ...aliasCatalog, models: [
+    { model_ref: "claude/opus", model: "opus", label: "Claude Opus 5.5", provider: "claude" },
+    { model_ref: "antigravity/opus", model: "opus", label: "Claude Opus 5.5", provider: "antigravity" },
+  ], combos: [{ name: "fallback" }] };
+  const config = { ...aliasConfig, aliases: {
+    sample: { compose: { model: "claude/opus", place: "home" } },
+  } };
+  await mountAlias(config, ["sample"], { catalog });
+  assert.equal(buttonsNamed("Model").filter((node) => !hiddenWithin(node)).length, 1);
+  assert.ok(hiddenWithin(picker("Connection")));
+  assert.equal(composeModel().querySelector("small").textContent, "Claude Code");
+  assert.equal(composeModel().getAttribute("title"), "Claude Opus 5.5 · Claude Code");
+  composeModel().click();
+  const headings = document.body.all("div").filter((node) => node.className === "search-menu-group");
+  assert.deepEqual(headings.map((node) => node.textContent), ["Claude Code", "Antigravity", "Combos"]);
+  await type(document.body.all("input").find((node) => node.getAttribute("aria-label") === "Search options"), "opus");
+  const results = document.body.all("button").filter((node) => node.className.includes("search-option"));
+  assert.deepEqual(results.map((node) => node.querySelector("span").textContent), ["Claude Opus 5.5", "Claude Opus 5.5"]);
+  results[1].click();
+  assert.equal(composeModel().querySelector("small").textContent, "Antigravity");
+  assert.equal(composeModel().getAttribute("title"), "Claude Opus 5.5 · Antigravity");
+  assert.equal(composeModel().getAttribute("aria-description"), "Claude Opus 5.5, Antigravity");
+  await submit();
+  assert.deepEqual(writes[0][1].compose, { model: "antigravity/opus", place: "home" });
+  assert.equal(writes[0][1].connection, undefined);
+});
+
+test("flat alias round-trips a saved connection/model pair absent from the catalog", async () => {
+  const writes = [];
+  api.putAlias = async (...args) => writes.push(args);
+  const value = { connection: "retired-cli", model: "m", place: "local", reasoning_effort: "high" };
+  const catalog = { ...aliasCatalog, models: [
+    { model_ref: "claude/m", model: "m", label: "M", provider: "claude", connection_options: ["claude-cli"] },
+  ] };
+  await mountAlias({ ...aliasConfig, aliases: { plain: value } }, ["plain"], { catalog });
+  assert.equal(buttonsNamed("Model").filter((node) => !hiddenWithin(node))[0].getAttribute("title"), "Other…");
+  assert.equal(picker("Connection").value, "retired-cli");
+  assert.equal(control("Model").value, "m");
+  await type(control("Description"), "Keep routing");
+  await submit();
+  assert.equal(writes[0][1].connection, value.connection);
+  assert.equal(writes[0][1].model, value.model);
+  assert.equal(writes[0][1].reasoning_effort, value.reasoning_effort);
+});
+
 test("alias_form_flat_mode_saves_the_flat_body_with_the_catalog_preset", async () => {
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
@@ -1644,7 +1692,7 @@ test("changing a compose alias to a combo clears its effort", async () => {
   const compose = { model: "c/m", place: "home", effort: "high" };
   await mountAlias({ ...aliasConfig, aliases: { sample: { compose } } }, ["sample"], { catalog });
   assert.equal(button("High").getAttribute("aria-pressed"), "true");
-  pick("Model", "fallback (combo)");
+  pick("Model", "fallback");
   assert.ok(panel().all("div").filter((node) => node.getAttribute("aria-label") === "Thinking").every(hiddenWithin));
   await submit();
   assert.deepEqual(writes[0][1].compose, { model: "fallback", place: "home" });
