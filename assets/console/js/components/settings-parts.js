@@ -82,8 +82,9 @@ function openMenu(anchor, node, focus, onClose) {
     const below = viewport.clientHeight - rect.bottom;
     const flip = node.scrollHeight > below && above > below;
     node.style.maxHeight = `${Math.max(0, flip ? above : below)}px`;
-    node.style.left = `${view.scrollX + Math.max(0, Math.min(rect.left, viewport.clientWidth - node.offsetWidth))}px`;
-    node.style.top = `${view.scrollY + (flip ? rect.top - node.offsetHeight : rect.bottom)}px`;
+    const rightLimit = viewport.clientWidth - node.getBoundingClientRect().width;
+    node.style.left = `${Math.max(0, Math.min(rect.left, rightLimit))}px`;
+    node.style.top = `${flip ? rect.top - node.offsetHeight : rect.bottom}px`;
   };
   const outside = (event) => {
     if (node.contains(event.target) || anchor.contains(event.target)) return;
@@ -132,7 +133,7 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
   const chosen = new Set(selected);
   const input = textInput("", { placeholder: "Search…", "aria-label": "Search options" }, { mono: false });
   const results = el("div");
-  const node = el("div", { class: "search-menu", role: "group", "aria-label": "Options" }, input, results);
+  const node = el("div", { class: "search-menu search-menu--picker", role: "group", "aria-label": "Options" }, input, results);
   const byValue = new Map(options.map((option) => [option.value, option]));
   const tags = Object.fromEntries(options.map(({ value, tag }) => [value, tag ? [tag] : []]));
   const tagged = distinctTags(tags).length > 0;
