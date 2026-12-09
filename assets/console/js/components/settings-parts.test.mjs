@@ -74,12 +74,18 @@ test("searchMenu keeps the check attached while toggling a selected option", asy
   const menu = searchMenu({ anchor, options, selected: ["a"], multiple: true, onPick: (value) => picks.push(value) });
   const option = menu.node.all("button")[0];
   const check = option.all("span").find((item) => item.textContent === "✓");
+  assert.equal(option.classList.contains("is-selected"), true);
   await check.fire("click", { bubbles: true });
   await document.fire("click", { target: check });
   assert.equal(menu.node.isConnected, true);
   assert.equal(option.getAttribute("aria-pressed"), "false");
+  assert.equal(option.classList.contains("is-selected"), false);
   assert.equal(check.hidden, true);
   assert.deepEqual(picks, ["a"]);
+  await option.click();
+  assert.equal(option.classList.contains("is-selected"), true);
+  assert.equal(option.getAttribute("aria-pressed"), "true");
+  assert.equal(check.hidden, false);
   menu.close();
 });
 
@@ -94,7 +100,7 @@ test("searchMenu keeps untagged options flat and in order", async () => {
   menu.close();
 });
 
-test("searchMenu tracks the viewport anchor across scroll and clamps at both edges", async () => {
+test("searchMenu tracks the viewport anchor and leaves an 8px margin at each edge", async () => {
   const listeners = new Map();
   const window = {
     scrollX: 90, scrollY: 150,
@@ -111,13 +117,17 @@ test("searchMenu tracks the viewport anchor across scroll and clamps at both edg
   const append = body.append.bind(body);
   body.append = (node) => {
     node.getBoundingClientRect = () => ({ width: 360 });
-    node.offsetHeight = 100;
+    node.scrollHeight = 100;
+    Object.defineProperty(node, "offsetHeight", {
+      get: () => Math.min(node.scrollHeight, parseFloat(node.style.maxHeight)),
+    });
     append(node);
   };
 
   const menu = searchMenu({ anchor, options, onPick() {} });
   assert.equal(menu.node.style.left, "450px");
   assert.equal(menu.node.style.top, "212px");
+  assert.equal(menu.node.style.maxHeight, "380px");
   const { callback: onScroll, capture } = listeners.get("scroll");
   assert.equal(capture, true);
   window.scrollY += 40;
@@ -126,13 +136,18 @@ test("searchMenu tracks the viewport anchor across scroll and clamps at both edg
   assert.equal(menu.node.style.left, "450px");
   assert.equal(menu.node.style.top, "172px");
 
-  rect = { left: 810, top: 550, bottom: 582 };
+  rect = { left: 810, top: 462, bottom: 494 };
   onScroll();
-  assert.equal(menu.node.style.left, "640px");
-  assert.equal(menu.node.style.top, "450px");
+  assert.equal(menu.node.style.left, "632px");
+  assert.equal(menu.node.style.top, "362px");
+  assert.equal(menu.node.style.maxHeight, "454px");
+
+  menu.node.scrollHeight = 600;
+  onScroll();
+  assert.equal(menu.node.style.top, "8px");
   rect = { ...rect, left: -12 };
   onScroll();
-  assert.equal(menu.node.style.left, "0px");
+  assert.equal(menu.node.style.left, "8px");
   menu.close();
   assert.equal(listeners.has("scroll"), false);
 });
