@@ -1,5 +1,8 @@
 import { providerName } from "./provider-names.js";
 import { selectInput, setSelectChoices } from "./form.js";
+import { effortStepsFor, findModel } from "../core/model-catalog.js";
+
+export { findModel };
 
 // A release date in an id ("claude-opus-4-5-20251101") says nothing a label needs.
 const DATE_TOKEN = /-\d{8}(?=-|$)/g;
@@ -28,10 +31,6 @@ export function modelWithEffortLabel(catalog, ref, effort) {
   return [modelLabel(findModel(catalog, ref) ?? { model_ref: ref }), effortLabel(effort)].filter(Boolean).join(" ");
 }
 
-export function findModel(catalog, ref) {
-  return catalog?.models?.find((model) => model.model_ref === ref);
-}
-
 export function modelChoices(catalog) {
   return [
     ...(catalog?.models || []).map((model) => ({ value: model.model_ref, label: modelLabel(model) })),
@@ -40,11 +39,7 @@ export function modelChoices(catalog) {
 }
 
 export function modelEffortInput(catalog, modelInput, value) {
-  const choices = () => {
-    const model = findModel(catalog, modelInput.value);
-    const steps = model?.efforts ?? catalog?.effort_steps?.[model?.driver] ?? [];
-    return [{ value: "", label: "default" }, ...steps];
-  };
+  const choices = () => [{ value: "", label: "default" }, ...effortStepsFor(catalog, modelInput.value)];
   const effort = selectInput(value ?? "", choices(), { "aria-label": "Effort" });
   modelInput.addEventListener("change", () => {
     effort.value = "";

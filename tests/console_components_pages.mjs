@@ -1,6 +1,7 @@
 // Library component pages (Models, Toolsets, Places): the Build nav order, the model list and its exact PUT body,
 // the toolset save, and the place form that hides isolation for a child machine.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -222,6 +223,46 @@ test("model editor lays its fields out as property rows", async () => {
   }
 });
 
+test("model connection preferences add only remaining catalog options and save the chosen order", async () => {
+  const ref = "claude/sonnet";
+  const config = {
+    connections: { primary: {}, secondary: {}, standby: {}, agy: {} },
+    models: { [ref]: { connections: ["retired", "secondary"] } },
+  };
+  const catalog = { ...componentCatalog, models: [{
+    model_ref: ref, provider: "claude", connections: ["primary", "secondary", "standby"].map((name) => ({ name })),
+  }] };
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, config, [ref], { catalog });
+  const group = effortGroup("Preferred connections, in order");
+  const rows = () => withClass(group, "settings-item-row").map((row) => withClass(row, "mono")[0].textContent);
+  assert.deepEqual(rows(), ["retired", "secondary"]);
+  assert.match(panel().textContent, /Tried top to bottom on each place\. Empty uses the connections of the provider\./);
+  assert.equal(button("Move retired up", group).disabled, true);
+  assert.equal(button("Move secondary down", group).disabled, true);
+  await button("Move secondary up", group).click();
+  assert.deepEqual(rows(), ["secondary", "retired"]);
+  await button("Remove retired", group).click();
+  const add = button("+ Add connection", group);
+  await add.click();
+  const menu = withClass(document.body, "search-menu")[0];
+  const optionLabels = () => menu.all("button").map((option) => option.querySelector("span").textContent);
+  assert.deepEqual(optionLabels(), ["primary", "standby"]);
+  await type(menu.querySelector("input"), "stand");
+  assert.deepEqual(optionLabels(), ["standby"]);
+  await menu.querySelector("button").click();
+  assert.equal(menu.isConnected, false);
+  assert.deepEqual(rows(), ["secondary", "standby"]);
+  await button("Move secondary down", group).click();
+  await submit();
+  assert.deepEqual(puts[0][1].connections, ["standby", "secondary"]);
+  await button("Remove standby", group).click();
+  await button("Remove secondary", group).click();
+  await submit();
+  assert.deepEqual(puts[1][1].connections, []);
+});
+
 test("models page groups compact rows by product name in catalog order", async () => {
   const catalog = { ...componentCatalog, models: [
     { model_ref: "codex/gpt", label: "GPT", provider: "codex", model: "gpt", efforts: ["low", "high"], cost: 2 },
@@ -277,7 +318,8 @@ test("model effort buttons save the provider default and toggle allowed steps", 
   const puts = [];
   api.putModel = async (...args) => puts.push(args);
   const ref = "openrouter/openai/gpt-x";
-  await mount(renderModels, { models: { [ref]: { effort: "medium" } } }, [ref]);
+  const catalog = { ...componentCatalog, models: [{ ...componentCatalog.models[0], efforts: undefined }] };
+  await mount(renderModels, { models: { [ref]: { effort: "medium" } } }, [ref], { catalog });
   const defaults = effortGroup("Default effort");
   const allowed = effortGroup("Allowed efforts");
   assert.deepEqual(defaults.all("button").map((node) => node.textContent), ["Default", "low", "medium", "high", "max"]);
@@ -294,6 +336,25 @@ test("model effort buttons save the provider default and toggle allowed steps", 
   assert.equal(button("medium", allowed).getAttribute("aria-pressed"), "false");
   await submit();
   assert.deepEqual(puts[1][1].efforts, ["low", "high", "max"]);
+});
+
+test("ACP model efforts appear in both Models editor controls and can be saved", async () => {
+  const ref = "agy/sample";
+  const catalog = { ...componentCatalog, models: [{
+    model_ref: ref, provider: "agy", driver: "acp", efforts: ["quick", "think"],
+  }] };
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, {}, [ref], { catalog });
+  const defaults = effortGroup("Default effort");
+  const allowed = effortGroup("Allowed efforts");
+  assert.deepEqual(defaults.all("button").map((node) => node.textContent), ["Default", "quick", "think"]);
+  assert.deepEqual(allowed.all("button").map((node) => node.textContent), ["quick", "think"]);
+  await button("think", defaults).click();
+  await button("quick", allowed).click();
+  await submit();
+  assert.equal(puts[0][1].effort, "think");
+  assert.deepEqual(puts[0][1].efforts, ["think"]);
 });
 
 test("restoring an allowed effort leaves the model editor clean", async () => {
@@ -549,6 +610,9 @@ test("component pages: a catalog failure shows the notice and keeps the form usa
   document.body.replaceChildren(main);
   await renderModels(main, { config: modelConfig, rest: ["openrouter/openai/gpt-x"], refresh: async () => {}, notice: null });
   assert.match(document.body.textContent, /Could not load the component catalog: catalog down: 500/);
+  const connections = effortGroup("Preferred connections, in order");
+  assert.ok(button("Remove claude-cli", connections));
+  assert.equal(button("+ Add connection", connections).disabled, true);
   assert.deepEqual(effortGroup("Default effort").all("button").map((node) => node.textContent), ["Default"]);
   assert.match(panel().textContent, /Used when an alias or turn does not choose an effort/);
   await type(control("Label"), "Sol 2");
@@ -556,6 +620,7 @@ test("component pages: a catalog failure shows the notice and keeps the form usa
   assert.equal(puts.length, 1);
   assert.equal(puts[0][1].effort, "medium", "the saved effort survives without catalog steps");
   assert.deepEqual(puts[0][1].efforts, ["low", "high"]);
+  assert.deepEqual(puts[0][1].connections, ["claude-cli"]);
 });
 
 test("model places matrix: the server's reason is shown verbatim", async () => {
@@ -1161,11 +1226,15 @@ test("model_editor_saves_cost", async () => {
   const puts = [];
   api.putModel = async (...args) => puts.push(args);
   await mount(renderModels, { models: { ["openrouter/openai/gpt-x"]: { ...modelConfig.models["openrouter/openai/gpt-x"], cost: "medium" } } }, ["openrouter/openai/gpt-x"], {
-    catalog: { ...componentCatalog, costs: [1, 2, 3, 4, 5] },
+    catalog: {
+      ...componentCatalog, costs: [1, 2, 3, 4, 5],
+      models: [{ ...componentCatalog.models[0], price: { input: 1, output: 5 }, cost: 3 }],
+    },
   });
   assert.deepEqual(control("Cost").children.map((option) => option.value), ["", "1", "2", "3", "4", "5"]);
   assert.deepEqual(control("Cost").children.map((option) => option.textContent).slice(1, 3), ["1 · cheapest", "2"]);
   assert.equal(control("Cost").children.at(-1).textContent, "5 · most expensive");
+  assert.equal(control("Cost").children[0].textContent, "$$ (auto)");
   assert.equal(control("Cost").value, "3", "a saved legacy word shows as its tier");
   await type(control("Cost"), "5");
   await submit();
@@ -1180,6 +1249,10 @@ test("model_editor_saves_both_prices_or_neither", async () => {
   api.putModel = async (...args) => puts.push(args);
   const catalog = { ...componentCatalog, costs: [1, 2, 3, 4, 5], models: componentCatalog.models.map((model) => ({ ...model, price: { input: 2, output: 10 } })) };
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { catalog });
+  const cost = control("Cost");
+  assert.equal(cost.value, "");
+  assert.equal(cost.children[0].textContent, "$$$ (auto)");
+  assert.match(panel().textContent, /Auto follows the output price\./);
   assert.equal(control("Input price").getAttribute("placeholder"), "2", "the price in effect shows through");
   assert.equal(control("Output price").getAttribute("placeholder"), "10");
   assert.equal(panel().all("div").some((node) => node.getAttribute("aria-label") === "Price, USD per 1M tokens"), false, "the price is two top-level rows");
@@ -1187,21 +1260,25 @@ test("model_editor_saves_both_prices_or_neither", async () => {
   await type(control("Description"), "Keep the bundled price.");
   await submit();
   assert.equal(Object.hasOwn(puts[0][1], "price"), false);
+  assert.equal(Object.hasOwn(puts[0][1], "cost"), false);
   await type(control("Input price"), "1.5");
   await submit();
   assert.equal(puts.length, 1, "one price without the other is not saved");
   assert.match(panel().textContent, /Set both the input and the output price/);
-  await type(control("Output price"), "7.5");
+  await type(control("Output price"), "30");
+  assert.equal(cost.children[0].textContent, "$$$$ (auto)");
+  assert.equal(cost.value, "");
   await submit();
-  assert.deepEqual(puts[1][1].price, { input: 1.5, output: 7.5 });
+  assert.deepEqual(puts[1][1].price, { input: 1.5, output: 30 });
+  assert.equal(Object.hasOwn(puts[1][1], "cost"), false);
 });
 
-test("model_editor_offers_only_not_set_without_catalog_costs", async () => {
+test("model_editor_offers_only_auto_without_catalog_costs", async () => {
   const puts = [];
   api.putModel = async (...args) => puts.push(args);
   await mount(renderModels, { models: { ["openrouter/openai/gpt-x"]: { ...modelConfig.models["openrouter/openai/gpt-x"], cost: "medium" } } }, ["openrouter/openai/gpt-x"]);
   const cost = control("Cost");
-  assert.deepEqual(cost.children.map((option) => option.textContent), ["Not set"]);
+  assert.deepEqual(cost.children.map((option) => option.textContent), ["Auto"]);
   assert.equal(cost.disabled, true);
   await type(control("Label"), "Sol");
   await submit();
@@ -1256,9 +1333,13 @@ test("refresh reports counts and per-connection errors after redrawing Models", 
     },
   });
   await button("Refresh list", main).fire("click");
-  const status = main.children.find((node) => node.getAttribute("role") === "status");
+  const notices = withClass(main, "model-notices")[0];
+  const status = notices.children.find((node) => node.getAttribute("role") === "status");
   assert.match(status.textContent, /List refreshed · Claude Code: 4 · secondary: timed out/);
-  assert.ok(main.children.indexOf(status) < main.children.indexOf(withClass(main, "entity-split")[0]));
+  assert.ok(main.children.indexOf(notices) < main.children.indexOf(withClass(main, "entity-split")[0]));
+  assert.ok(notices.classList.contains("entity-split-extra"));
+  const css = readFileSync(join(root, "css/base.css"), "utf8");
+  assert.match(css, /@media \(min-width: 960px\)\s*\{[^]*?\.main--split > \.entity-split-extra\s*\{\s*max-height: 33%;\s*overflow-y: auto;/);
 });
 
 test("model editor offers reset for catalog models and delete for config-only models", async () => {

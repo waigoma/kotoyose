@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  composeUsers, modelBody, modelEffortSteps, isChildMachine, machineBrowsePhrase, machineChoices, machineFolderTitle, orNull, placeBody, presetChoices, toolsetBody,
+  composeUsers, modelBody, isChildMachine, machineBrowsePhrase, machineChoices, machineFolderTitle, orNull, placeBody, presetChoices, toolsetBody,
 } from "./component-model.js";
 
 const catalog = {
-  effort_steps: { claude: ["low", "high"], codex: ["none", "low"], openai: [], acp: [] },
-  models: [
-    { model_ref: "sol", driver: "claude", efforts: ["low"] },
-    { model_ref: "mixed", driver: null, efforts: ["none", "low"] },
-  ],
   aliases: [
     { name: "reviewer", form: "compose", compose: { model: "sol", toolset: "dev", place: "win" } },
     { name: "writer", form: "compose", compose: { model: "sol", toolset: null, place: "home" } },
@@ -23,13 +18,6 @@ test("composeUsers lists the compose aliases that use an model, toolset or place
   assert.deepEqual(composeUsers(catalog, "place", "home"), ["writer"]);
   assert.deepEqual(composeUsers(catalog, "place", "nowhere"), []);
   assert.deepEqual(composeUsers(null, "model", "sol"), []);
-});
-
-test("modelEffortSteps uses the driver's steps, the effective list for a mixed model, and none for a new model", () => {
-  assert.deepEqual(modelEffortSteps(catalog, "sol"), ["low", "high"]);
-  assert.deepEqual(modelEffortSteps(catalog, "mixed"), ["none", "low"]);
-  assert.deepEqual(modelEffortSteps(catalog, "new-model"), []);
-  assert.deepEqual(modelEffortSteps(null, "sol"), []);
 });
 
 test("orNull trims text and maps empty text to null", () => {

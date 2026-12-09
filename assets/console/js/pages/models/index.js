@@ -1,25 +1,22 @@
 // Models: the provider catalog and the overrides applied to its entries.
-// The effort choices come from the catalog (the driver's steps), never from a Console copy of them.
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { descriptionField, propertyRows } from "../../components/settings-parts.js";
+import { effortStepsFor } from "../../core/model-catalog.js";
+import { descriptionField, itemList, propertyRows } from "../../components/settings-parts.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
-import { orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
+import { selectInput, textInput } from "../../components/form.js";
 import { modelLabel, providerLabel } from "../../components/model-label.js";
 import { confirmDiscardChanges, isPeekDirty } from "../../components/peek.js";
 import { notice } from "../../components/states.js";
 import { usedBySection } from "../../components/used-by.js";
 import { catalogNotice, loadCatalog, placeMatrixSection } from "../library-components/sections.js";
-import { composeUsers, modelBody, modelEffortSteps } from "../library-components/component-model.js";
+import { composeUsers, modelBody } from "../library-components/component-model.js";
 import { modelEffortFields } from "./model-efforts.js";
+import { automaticCostLabel } from "./model-cost.js";
 import { COST_TIERS, costTier, modelRow } from "./model-row.js";
 
 export const modelHash = (name) => entityHash("models", name);
-
-function hint(text) {
-  return el("span", { class: "hint" }, text);
-}
 
 function readNumber(input) {
   const raw = input.value.trim();
@@ -44,12 +41,11 @@ function readPrice(input, output) {
 }
 
 export async function renderModels(main, context) {
-  const { config, refresh } = context;
+  const { refresh } = context;
   const [{ catalog, error }, overrides] = await Promise.all([
     loadCatalog(), api.models().then(({ models }) => ({ models }), (error) => ({ error })),
   ]);
   if (!main.isConnected) return;
-  const connectionNames = Object.keys(config.connections || {});
   const providers = [...new Set((catalog?.models ?? []).map(({ provider }) => provider).filter(Boolean))].sort();
   const configured = Object.entries(overrides.models || {}).map(([ref, override]) => {
     const separator = ref.indexOf("/");
@@ -86,7 +82,8 @@ export async function renderModels(main, context) {
     singular: "model",
     items,
     emptyText: "No models available.",
-    notices: [catalogNotice(error), overrides.error ? notice(`Could not load model overrides: ${overrides.error.message}`) : null, status],
+    extra: el("div", { class: "model-notices" }, catalogNotice(error),
+      overrides.error ? notice(`Could not load model overrides: ${overrides.error.message}`) : null, status),
     headerActions: [refreshButton],
     groupBy: (model) => providerLabel(model.provider),
     searchText: (ref, model) => `${modelLabel(model)} ${ref}`,
@@ -96,13 +93,11 @@ export async function renderModels(main, context) {
     editor: ({ name, isNew, value: entry }) => {
       if (overrides.error) throw overrides.error;
       const value = overrides.models?.[name] || {};
-      const steps = modelEffortSteps(catalog, name);
+      const steps = effortStepsFor(catalog, name);
       const provider = selectInput(undefined, providers, { required: true, "aria-label": "Provider" });
       const label = textInput(value.label ?? "", { "aria-label": "Label" }, { mono: false });
       const costs = catalog?.costs;
       const savedCost = costTier(value.cost);
-      const cost = selectInput(costs && savedCost ? String(savedCost) : "",
-        [{ value: "", label: "Not set" }, ...costChoices(costs ?? [])], { "aria-label": "Cost", disabled: !costs });
       // The price in effect (bundled or saved) shows through empty fields.
       const shownPrice = value.price ?? entry?.price ?? null;
       const priceInput = (key, label) => textInput(value.price?.[key] ?? "", {
@@ -110,10 +105,19 @@ export async function renderModels(main, context) {
       });
       const inputPrice = priceInput("input", "Input price");
       const outputPrice = priceInput("output", "Output price");
+      const catalogOutputPrice = value.price ? null : entry?.price?.output;
+      const autoLabel = () => automaticCostLabel(readNumber(outputPrice) ?? catalogOutputPrice);
+      const cost = selectInput(costs && savedCost ? String(savedCost) : "",
+        [{ value: "", label: autoLabel() }, ...costChoices(costs ?? [])], { "aria-label": "Cost", disabled: !costs });
+      const autoOption = cost.children[0];
+      outputPrice.addEventListener("input", () => { autoOption.textContent = autoLabel(); });
       const description = descriptionField(value.description);
       const effortFields = modelEffortFields(steps, value);
       const contextWindow = textInput(value.context_window ?? "", { "aria-label": "Context window", type: "number", min: 0 });
-      const connections = orderedCheckGroup({ options: connectionNames, value: value.connections || [], names: true });
+      const connections = itemList({
+        unit: "connection", items: value.connections ?? [], ordered: true, menuMode: "add",
+        options: (entry?.connections ?? []).map(({ name }) => ({ value: name, label: name })),
+      });
       // Track the raw price fields so an incomplete pair can be edited before save validation runs.
       const snapshot = () => JSON.stringify([
         label.value, description.value, cost.value, inputPrice.value, outputPrice.value,
@@ -134,12 +138,12 @@ export async function renderModels(main, context) {
             { label: "Label", control: label },
             ...effortFields.rows,
             { label: "Context window", control: contextWindow, hint: "Tokens. Empty leaves it to the provider." },
-            { label: "Cost", control: cost, hint: "Empty derives it from the output price." },
+            { label: "Cost", control: cost, hint: "Auto follows the output price." },
             { label: "Input price", control: inputPrice, hint: "USD per 1M tokens." },
             { label: "Output price", control: outputPrice, hint: "Empty uses the bundled price." },
             { label: "Preferred connections, in order",
               control: el("div", { role: "group", "aria-label": "Preferred connections, in order" },
-                connectionNames.length || (value.connections || []).length ? connections.node : hint("Nothing defined yet.")),
+                connections.node),
               hint: "Tried top to bottom on each place. Empty uses the connections of the provider." },
           ]),
           isNew ? null : usedBySection(composeUsers(catalog, "model", name), { singular: "model", who: "compose alias" }),

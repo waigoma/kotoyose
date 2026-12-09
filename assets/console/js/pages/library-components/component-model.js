@@ -25,17 +25,6 @@ export function composeUsers(catalog, field, name) {
     .sort();
 }
 
-/**
- * Effort steps a model's form offers. A known model uses its driver's steps from the catalog; a model whose
- * driver is mixed (no single driver) uses the effective list the catalog gives. A new model has no driver yet, so
- * it offers none until it is saved.
- */
-export function modelEffortSteps(catalog, name) {
-  const entry = (catalog?.models || []).find((model) => model.model_ref === name);
-  if (!entry) return [];
-  return entry.driver ? (catalog.effort_steps?.[entry.driver] || []) : (entry.efforts || []);
-}
-
 /** The machine value a place stores: "host" or "child:<name>". */
 export function isChildMachine(on) {
   return String(on ?? "").startsWith("child:");

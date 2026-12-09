@@ -234,10 +234,13 @@ export function pickerButton({ label, value, options, onChange, render }) {
 }
 
 /** Edit an ordered snapshot of item names and emit a bubbling change on each edit. */
-export function itemList({ title, unit, units = `${unit}s`, items, options, describe, ordered = false, note = null }) {
+export function itemList({
+  title, unit, units = `${unit}s`, items, options, describe, ordered = false, note = null, menuMode = "toggle",
+}) {
   const values = [...items];
-  const count = el("span", { class: "hint" });
+  const count = title ? el("span", { class: "hint" }) : null;
   const rows = el("div", { class: "item-list" });
+  const remaining = () => options.filter(({ value }) => !values.includes(value));
   let menu;
   const add = action(`+ Add ${unit}`, {
     class: "item-list-add",
@@ -245,7 +248,8 @@ export function itemList({ title, unit, units = `${unit}s`, items, options, desc
     onclick: () => {
       if (menu) return menu.close();
       menu = searchMenu({
-        anchor: add, options, selected: values, multiple: true, onClose: () => { menu = null; },
+        anchor: add, options: menuMode === "add" ? remaining() : options,
+        selected: values, multiple: menuMode === "toggle", onClose: () => { menu = null; },
         onPick: (value) => {
           const index = values.indexOf(value);
           if (index < 0) values.push(value);
@@ -255,8 +259,8 @@ export function itemList({ title, unit, units = `${unit}s`, items, options, desc
       });
     },
   });
-  const node = el("section", { class: "sub-section" },
-    el("div", { class: "sub-head" }, el("h3", { class: "sub-title" }, title), count),
+  const node = el(title ? "section" : "div", { class: title ? "sub-section" : null },
+    title ? el("div", { class: "sub-head" }, el("h3", { class: "sub-title" }, title), count) : null,
     note ? el("p", { class: "hint" }, note) : null, rows, add);
   const details = new Map(options.map(({ value, description }) => [value, description]));
   const move = (index, offset, direction) => {
@@ -266,7 +270,8 @@ export function itemList({ title, unit, units = `${unit}s`, items, options, desc
     edited().at(next)[direction].focus();
   };
   function renderRows() {
-    count.textContent = `${values.length} ${values.length === 1 ? unit : units}`;
+    if (count) count.textContent = `${values.length} ${values.length === 1 ? unit : units}`;
+    if (menuMode === "add") add.disabled = remaining().length === 0;
     const controls = values.map((name, index) => {
       const description = describe?.(name) ?? details.get(name);
       const up = ordered ? action("↑", { disabled: index === 0, "aria-label": `Move ${name} up`,

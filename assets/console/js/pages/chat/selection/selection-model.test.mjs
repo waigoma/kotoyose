@@ -54,6 +54,24 @@ test("effort is limited to the selected model and default is hidden on the chip"
   assert.equal(chooseEffort(high, catalog, "medium").effort, null);
 });
 
+test("effort steps prefer a model's ACP, mixed-driver, or explicitly empty list", () => {
+  const effortCatalog = {
+    models: [
+      { model_ref: "agy/sample", driver: "acp", efforts: ["quick", "think"] },
+      { model_ref: "mixed", driver: null, efforts: ["none", "low"] },
+      { model_ref: "cli/sample", driver: "cli" },
+      { model_ref: "cli/no-efforts", driver: "cli", efforts: [] },
+    ],
+    effort_steps: { acp: [], cli: ["low", "high"] },
+  };
+  assert.deepEqual(effortStepsFor(effortCatalog, "agy/sample"), ["quick", "think"]);
+  assert.deepEqual(effortStepsFor(effortCatalog, "mixed"), ["none", "low"]);
+  assert.deepEqual(effortStepsFor(effortCatalog, "cli/sample"), ["low", "high"]);
+  assert.deepEqual(effortStepsFor(effortCatalog, "cli/no-efforts"), []);
+  assert.deepEqual(effortStepsFor(effortCatalog, "new-model"), []);
+  assert.deepEqual(effortStepsFor(null, "agy/sample"), []);
+});
+
 test("combo never serializes a direct effort", () => {
   const high = chooseEffort(initial(), catalog, "high");
   const selected = chooseModel(high, catalog, "fallback");
