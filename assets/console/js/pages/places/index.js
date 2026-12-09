@@ -1,5 +1,5 @@
 // Places: where a compose alias runs. A host place can isolate its work on this machine; a Child place runs on that
-// Child. Roots limit the folders a session may use; they are browsed through the folder API where the place allows it.
+// Child. Workspaces determine which folders callers can browse and choose for a session.
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
@@ -37,7 +37,7 @@ export async function renderPlaces(main, context) {
   await entityPage(main, context, {
     route: "places",
     title: "Places",
-    subtitle: "Where a compose alias runs: this machine, optionally isolated, or an enrolled Child, with the folders it may use.",
+    subtitle: "Choose where a compose alias runs and which workspace folders are available on that machine.",
     newLabel: "New place",
     singular: "place",
     items: config.places || {},
@@ -47,16 +47,16 @@ export async function renderPlaces(main, context) {
     editor: ({ name, isNew, value }) => {
       const machine = selectInput(value.on ?? "host", machineChoices(children), { "aria-label": "Machine" });
       const isolation = selectInput(value.isolation ?? "local", ISOLATION_CHOICES, { "aria-label": "Isolation" });
-      const cwd = textInput(value.cwd ?? "", { "aria-label": "Working directory", placeholder: "/path/to/folder" });
+      const cwd = textInput(value.cwd ?? "", { "aria-label": "Starts in", placeholder: "/path/to/folder" });
       const catalogPlace = isNew ? null : catalogPlaces.get(name) || null;
       const roots = rootsEditor({ place: isNew ? null : name, browse: catalogPlace?.browse ?? null, on: value.on, value: value.roots || [] });
       const description = descriptionField(value.description);
       const rows = propertyRows([
         { label: "Machine", control: machine, hint: "Host runs on this machine; a Child runs on that enrolled machine." },
         { label: "Isolation", control: isolation, hint: "Host places only. Isolated work runs in a sandbox on this machine." },
-        { label: "Working directory", control: cwd },
-        { label: "Roots", control: el("div", { role: "group", "aria-label": "Roots" }, roots.node),
-          hint: "The folders sessions here may use. Empty leaves the folder unlimited by the place." },
+        { label: "Starts in", control: cwd, hint: "The default folder for compose aliases that use this place." },
+        { label: "Workspaces", control: el("div", { role: "group", "aria-label": "Workspaces" }, roots.node),
+          hint: "The folders sessions here may use and browse. Empty leaves them unlimited." },
       ]);
       const syncIsolation = () => rows.setRowHidden(isolation, isChildMachine(machine.value));
       machine.addEventListener("change", syncIsolation);
