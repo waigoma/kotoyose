@@ -78,12 +78,13 @@ function openMenu(anchor, node, focus, onClose) {
     const rect = anchor.getBoundingClientRect?.();
     if (!rect) return;
     const viewport = doc.documentElement;
-    const above = rect.top;
-    const below = viewport.clientHeight - rect.bottom;
+    const margin = 8;
+    const above = rect.top - margin;
+    const below = viewport.clientHeight - rect.bottom - margin;
     const flip = node.scrollHeight > below && above > below;
     node.style.maxHeight = `${Math.max(0, flip ? above : below)}px`;
-    const rightLimit = viewport.clientWidth - node.getBoundingClientRect().width;
-    node.style.left = `${Math.max(0, Math.min(rect.left, rightLimit))}px`;
+    const rightLimit = viewport.clientWidth - node.getBoundingClientRect().width - margin;
+    node.style.left = `${Math.max(margin, Math.min(rect.left, rightLimit))}px`;
     node.style.top = `${flip ? rect.top - node.offsetHeight : rect.bottom}px`;
   };
   const outside = (event) => {
@@ -167,9 +168,11 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
             const wasPicked = chosen.delete(value);
             if (!wasPicked) chosen.add(value);
             check.hidden = wasPicked;
+            button.classList.toggle("is-selected", !wasPicked);
             button.setAttribute("aria-pressed", String(!wasPicked));
           },
         });
+        button.classList.toggle("is-selected", picked);
         buttons.push(button);
         return button;
       });

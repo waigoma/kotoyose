@@ -97,25 +97,40 @@ test("menus opened from the editor stack above the overlay peek and below confir
   assert.ok(menu < confirm, `search menu (${menu}) below confirm dialogs (${confirm})`);
 });
 
-test("search pickers keep a viewport-bounded width and grow rows with their descriptions", () => {
+test("search menus and More actions share flat full-width rows", () => {
   const menu = rule(components, ".search-menu");
   assert.match(menu, /position: fixed;/);
-  assert.match(menu, /max-width: min\(360px, 100%\);/);
+  assert.match(menu, /min-width: min\(220px, 100% - 16px\);/);
+  assert.match(menu, /max-width: min\(360px, 100% - 16px\);/);
   assert.match(rule(components, ".search-menu--picker"), /width: 100%;/);
-  const row = rule(components, ".search-menu .search-option[aria-pressed]");
+  const row = rule(components, ".search-menu .search-option");
+  assert.match(row, /width: 100%;/);
   assert.match(row, /\bheight: auto;/);
   assert.match(row, /border: 0;/);
   assert.match(row, /border-radius: 0;/);
-  const description = rule(components, ".search-menu .search-option .settings-item-description");
+  const highlight = rule(components, ".search-menu .search-option:hover:not(:disabled),\n.search-menu .search-option:focus-visible");
+  assert.match(highlight, /background: var\(--raised\);/);
+  assert.doesNotMatch(components, /\.search-option\[aria-pressed/);
+});
+
+test("picker descriptions and selected item-list descriptions wrap to two lines", () => {
+  const description = rule(components, ".item-list .settings-item-description,\n.search-menu .search-option .settings-item-description");
   assert.match(description, /white-space: normal;/);
+  assert.match(description, /display: -webkit-box;/);
+  assert.match(description, /-webkit-box-orient: vertical;/);
   assert.match(description, /-webkit-line-clamp: 2;/);
+});
+
+test("folder browsers stretch the entries and location row across the panel", () => {
+  const stretch = rule(components, ".path-picker-panel > .path-picker-entries,\n.path-picker-panel > .path-picker-location");
+  assert.match(stretch, /align-self: stretch;/);
+  assert.match(rule(components, ".folder-dialog .path-picker-input"), /flex: 1 1 0;/);
 });
 
 test("the folder dialog fits the viewport and scrolls its rows", () => {
   assert.equal(components.match(/^\.folder-dialog\s*\{/gm)?.length, 1);
   assert.match(rule(components, ".folder-dialog"), /width: min\(560px, 100vw - 48px\);/);
   const entries = rule(components, ".folder-dialog .path-picker-entries");
-  assert.match(entries, /align-self: stretch;/);
   assert.match(entries, /grid-template-columns: minmax\(0, 1fr\);/);
   const rows = rule(components, ".folder-dialog .path-picker-rows");
   assert.match(rows, /height: 320px;/);
@@ -160,6 +175,7 @@ test("desktop split editors keep their actions visible while scrolling", () => {
   assert.match(header, /position: sticky;/);
   assert.match(header, /top: 0;/);
   assert.match(header, /padding-block: 12px;/);
+  assert.match(header, /border-bottom: 1px solid var\(--hairline-soft\);/);
   assert.match(header, /background: var\(--card\);/);
 });
 
