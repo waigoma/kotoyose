@@ -27,6 +27,7 @@ test("child app inlines the console stylesheets in import order", () => {
 
 const base = readFileSync(new URL("../assets/console/css/base.css", import.meta.url), "utf8");
 const components = readFileSync(new URL("../assets/console/css/components.css", import.meta.url), "utf8");
+const library = readFileSync(new URL("../assets/console/css/pages/library.css", import.meta.url), "utf8");
 
 function rule(css, selector) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -34,6 +35,12 @@ function rule(css, selector) {
   assert.ok(match, `Missing CSS rule for ${selector}`);
   return match[1];
 }
+
+test("place workspace lists stretch while Browse and Remove keep their own columns", () => {
+  assert.match(rule(library, ".place-workspaces"), /align-items: stretch;/);
+  assert.match(rule(components, ".inline-form.path-picker-row"), /grid-template-columns: minmax\(0, 1fr\) auto;/);
+  assert.match(rule(components, ".input"), /width: 100%;/);
+});
 
 test("only overlay peek bodies contain overscroll", () => {
   const containingRules = [...components.matchAll(/^([^{}\n]+)\s*\{[^{}]*overscroll-behavior:\s*contain;[^{}]*\}/gm)];

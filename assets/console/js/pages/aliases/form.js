@@ -59,7 +59,7 @@ function modelChip(option, catalog) {
   return chip;
 }
 
-function flatModelControl(initial, connection, connections, models, onChange, preferFirst = false) {
+function flatModelControl(initial, connection, models, onChange, preferFirst = false) {
   const custom = inputControl("Model", "", { nullable: false });
   const options = [];
   // A new alias follows the first offered model until the user picks or types one.
@@ -68,9 +68,13 @@ function flatModelControl(initial, connection, connections, models, onChange, pr
   const node = el("div", { class: "inline-row" }, connection.node, pick, custom.node);
   const isOther = () => pick.value === OTHER_MODEL.value;
   const update = (selected = isOther() ? null : pick.value) => {
-    const driver = connections?.[connection.read()]?.driver;
-    const offered = driver ? [...new Map(models.filter((model) => model.driver === driver)
-      .map((model) => [model.model, { value: model.model, label: modelLabel(model) }])).values()] : [];
+    const name = connection.read();
+    // Flat aliases choose explicitly from the provider's connections before compose preferences apply.
+    const served = models.filter((model) => model.connection_options?.includes(name)
+      ?? model.connections?.some((candidate) => candidate.name === name));
+    const offered = [...new Map(served.map((model) => [model.model, {
+      value: model.model, label: modelLabel(model), ref: model.model_ref,
+    }])).values()];
     options.splice(0, options.length, ...offered, OTHER_MODEL);
     if (auto) selected = offered[0]?.value ?? null;
     const hasSelection = offered.some(({ value }) => value === selected);
@@ -86,7 +90,8 @@ function flatModelControl(initial, connection, connections, models, onChange, pr
   };
   custom.input.addEventListener("input", () => { auto = false; });
   update(initial);
-  return { node, read: () => isOther() ? custom.read() : pick.value, update, show };
+  const modelRef = () => options.find(({ value }) => value === pick.value)?.ref;
+  return { node, read: () => isOther() ? custom.read() : pick.value, modelRef, update, show };
 }
 
 function workingDirectoryPicker(input, place) {
@@ -135,9 +140,8 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
   const model = picker(COMPOSE, "model", "Model", compose.model ?? models[0]?.value ?? "", models,
     () => { effort.update(effortOptions(composeSteps()), ""); showForm(current); }, (option) => modelChip(option, catalog));
   const connection = picker(FLAT, "connection", "Connection", value.connection || connections[0] || "", choices(connections),
-    () => { flatModel.update(); reasoning.update(effortOptions(flatSteps())); showForm(current); });
-  const flatModel = register(FLAT, "model", flatModelControl(value.model, connection, config.connections, catalog?.models || [],
-    () => showForm(current), isNew));
+    () => { flatModel.update(); updateFlatThinking(); });
+  const flatModel = register(FLAT, "model", flatModelControl(value.model, connection, catalog?.models || [], updateFlatThinking, isNew));
   const namedPlace = picker(COMPOSE, "named_place", "Named place", compose.place ?? places[0]?.value ?? "", places);
   const place = picker(FLAT, "place", "Place", value.place || "local", choices(["local", "isolated", ...children.map(({ name }) => `child:${name}`)]),
     (next) => {
@@ -152,7 +156,16 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
 
   const effortOptions = (steps) => [{ value: "", label: "Default" }, ...steps.map((value) => ({ value, label: effortLabel(value) }))];
   const composeSteps = () => effortStepsFor(catalog, model.read());
-  const flatSteps = () => catalog?.effort_steps?.[config.connections?.[connection.read()]?.driver] ?? [];
+  const flatSteps = () => {
+    const ref = flatModel.modelRef();
+    if (ref) return effortStepsFor(catalog, ref);
+    const driver = config.connections?.[connection.read()]?.driver;
+    return catalog?.effort_steps?.[driver] ?? [];
+  };
+  function updateFlatThinking() {
+    reasoning.update(effortOptions(flatSteps()));
+    showForm(current);
+  }
   const effort = segments("Thinking", compose.effort ?? "", effortOptions(composeSteps()));
   const reasoning = segments("Thinking", value.reasoning_effort || "", effortOptions(flatSteps()));
   const composeEffort = register(COMPOSE, "effort", effort);

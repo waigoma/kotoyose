@@ -1114,8 +1114,9 @@ function mountAliasForm(value, options) {
 }
 
 const aliasCatalog = { models: [
-  { model_ref: "claude/claude-opus-5-5", model: "claude-opus-5-5", driver: "claude" },
-  { model_ref: "codex/gpt-6.2-sol", model: "gpt-6.2-sol", driver: "codex" },
+  { model_ref: "claude/claude-opus-5-5", model: "claude-opus-5-5", driver: "claude",
+    connection_options: ["claude", "another"], connections: [{ name: "claude", places: [] }] },
+  { model_ref: "codex/gpt-6.2-sol", model: "gpt-6.2-sol", driver: "codex", connections: [{ name: "codex", places: [] }] },
 ] };
 const aliasConnections = { connections: {
   claude: { driver: "claude" }, another: { driver: "claude" }, codex: { driver: "codex" },
@@ -1163,7 +1164,7 @@ test("Runs on child:<name> browses that child's home", async (t) => {
   assert.equal(body().cwd, null, "Cancel leaves the working directory unchanged");
 });
 
-test("the model picker lists the connection driver's models", async () => {
+test("the model picker lists models served by the selected connection", async () => {
   const { body, model } = mountAliasForm({ connection: "claude" }, { config: aliasConnections, catalog: aliasCatalog });
   assert.equal(button("Model", model).getAttribute("title"), "Other…");
   await button("Model", model).fire("click");
@@ -1186,6 +1187,57 @@ test("the model picker lists the connection driver's models", async () => {
     config: aliasConnections, catalog: aliasCatalog,
   });
   assert.equal(button("Model", saved.model).getAttribute("title"), "Opus 5.5");
+});
+
+const acpConfig = { connections: {
+  "antigravity-cli": { driver: "acp", provider: "agy" },
+  "cursor-cli": { driver: "acp", provider: "cursor" },
+} };
+const acpCatalog = { effort_steps: { acp: [] }, models: [
+  { model_ref: "antigravity/gemini/pro", model: "gemini/pro", label: "Gemini Pro", driver: "acp",
+    connection_options: ["antigravity-cli"], efforts: ["low", "high"] },
+  { model_ref: "antigravity/flash", model: "flash", label: "Gemini Flash", driver: "acp",
+    connection_options: ["antigravity-cli"], efforts: [] },
+  ...[["grok", "Grok 4.7"], ["composer", "Composer 2.5"], ["auto", "Auto"]].map(([model, label]) => ({
+    model_ref: `cursor/${model}`, model, label, driver: "acp", connection_options: ["cursor-cli"], efforts: ["medium"],
+  })),
+] };
+
+test("the flat model menu keeps Antigravity and Cursor models separate and offers Other…", async () => {
+  const { model } = mountAliasForm({ connection: "antigravity-cli" }, { config: acpConfig, catalog: acpCatalog, isNew: true });
+  await button("Model", model).fire("click");
+  assert.deepEqual(menuLabels(), ["Gemini Pro", "Gemini Flash", "Other…"]);
+  await pickOption("Gemini Flash");
+  await button("Connection", model).fire("click");
+  await pickOption("cursor-cli");
+  await button("Model", model).fire("click");
+  assert.deepEqual(menuLabels(), ["Grok 4.7", "Composer 2.5", "Auto", "Other…"]);
+});
+
+test("flat Thinking follows the selected ACP model and writes reasoning_effort", async () => {
+  const { body, model } = mountAliasForm({ connection: "antigravity-cli", model: "gemini/pro" },
+    { config: acpConfig, catalog: acpCatalog });
+  const thinking = () => document.body.all("div").find((node) => {
+    if (node.getAttribute("aria-label") !== "Thinking") return false;
+    for (let parent = node; parent; parent = parent.parent) if (parent.hidden) return false;
+    return true;
+  });
+  assert.deepEqual(thinking().all("button").map((node) => node.textContent), ["Default", "Low", "High"]);
+  await button("High", thinking()).fire("click");
+  assert.equal(body().model, "gemini/pro");
+  assert.equal(body().reasoning_effort, "high");
+  await button("Default", thinking()).fire("click");
+  await button("Model", model).fire("click");
+  await pickOption("Gemini Flash");
+  assert.equal(thinking(), undefined);
+  await button("Model", model).fire("click");
+  await pickOption("Gemini Pro");
+  assert.ok(thinking());
+  await button("Model", model).fire("click");
+  await pickOption("Other…");
+  await type(input("Model", model), "unknown-model");
+  assert.equal(thinking(), undefined);
+  assert.equal(body().reasoning_effort, null);
 });
 
 test("a new alias opens on the first offered model and lists each model once", async () => {
@@ -1228,7 +1280,7 @@ test("a saved model outside the catalog opens as Other… and saves unchanged", 
   assert.equal(body().model, "my-edited-model");
 });
 
-test("no catalog model for the driver shows only the text input", async () => {
+test("no catalog model for the connection shows only the text input", async () => {
   const { model } = mountAliasForm({ connection: "claude", model: "my-model" }, {
     config: aliasConnections, catalog: { models: aliasCatalog.models.slice(0, 1) },
   });

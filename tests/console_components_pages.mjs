@@ -451,11 +451,15 @@ test("toolset_form_saves_its_fields", async () => {
   }]]);
 });
 
-test("place editor lays its fields out as property rows", async () => {
+test("place editor lays out Starts in and Workspaces with their hints", async () => {
   await mount(renderPlaces, { places: { demo: { on: "host", cwd: "/work" } } }, ["demo"], { children: [{ name: "win" }] });
   assert.ok(withClass(panel(), "prop-rows").length);
   const labels = withClass(panel(), "prop-label");
-  assert.deepEqual(labels.map((node) => node.textContent), ["Machine", "Isolation", "Working directory", "Roots"]);
+  assert.deepEqual(labels.map((node) => node.textContent), ["Machine", "Isolation", "Starts in", "Workspaces"]);
+  assert.equal(control("Starts in").value, "/work");
+  const values = withClass(panel(), "prop-value");
+  assert.match(values[2].textContent, /default folder.*compose aliases/i);
+  assert.match(values[3].textContent, /may use and browse.*Empty leaves them unlimited/i);
   const isolation = control("Isolation").parent;
   for (const [machine, hidden] of [["child:win", true], ["host", false]]) {
     control("Machine").value = machine;
@@ -546,7 +550,7 @@ test("place roots: Browse… narrows a root through the place's folder API", asy
   await flush();
   button("Choose this folder", dialog).click();
   await flush();
-  button("+ add").click();
+  button("+ Add folder").click();
   await submit();
   assert.deepEqual(calls, [["home", "/work"], ["home", "/work/api"]], "the picker opens at the typed root");
   assert.deepEqual(puts.at(-1), ["home", { on: "host", isolation: "isolated", cwd: "/work", roots: ["/work/api"], description: null }],
@@ -562,7 +566,9 @@ test("place roots: the folder picker keeps the shared picker's keyboard, status 
   };
   const main = await mount(renderPlaces, placeConfig, ["home"]);
   const browse = buttonsNamed("Browse…")[0];
-  assert.equal(browse.getAttribute("aria-label"), "Browse server paths for Root 1", "the host's Browse names where the folders are");
+  assert.equal(browse.getAttribute("aria-label"), "Browse server paths for Workspace folder 1", "the host's Browse names where the folders are");
+  const workspaces = withClass(panel(), "place-workspaces")[0];
+  assert.ok(workspaces.all("input").includes(control("Workspace folder 1")));
   const row = withClass(panel(), "path-picker-row")[0];
   assert.equal(row.children.length, 2, "a row keeps the two-column grid: picker and Remove");
   assert.equal(row.children[1].textContent, "Remove");
@@ -612,11 +618,11 @@ test("place roots: a child place with browse child offers Browse…, one that ca
   await mount(renderPlaces, config, ["win-work"], { catalog: withBrowse("child_offline") });
   assert.equal(buttonsNamed("Browse…").length, 0);
   assert.match(panel().textContent, /Child is offline/, "the reason is shown as a hint");
-  assert.equal(buttonsNamed("+ add").length, 1);
+  assert.equal(buttonsNamed("+ Add folder").length, 1);
 
   await mount(renderPlaces, placeConfig, ["win-work"]);
   assert.equal(buttonsNamed("Browse…").length, 0, "a place that cannot browse offers no folder picker");
-  assert.equal(buttonsNamed("+ add").length, 1);
+  assert.equal(buttonsNamed("+ Add folder").length, 1);
 });
 
 test("places page: a failed children request is shown with the server's text and the form stays usable", async () => {
@@ -866,14 +872,13 @@ test("alias_form_effort_choices_follow_the_selected_connection", async () => {
   assert.equal(writes.at(-1)[1].reasoning_effort, "high");
 });
 
-test("place roots: the folder picker is titled after the place's machine and the roots keep their heading", async () => {
+test("place workspace picker is titled after the place's machine", async () => {
   api.placeFolders = folderTree([]);
   const config = { places: { "win-work": { on: "child:win", cwd: "C:/work", roots: ["C:/work"] } } };
   const catalog = { ...componentCatalog, places: [{ name: "win-work", on: "child:win", cwd: "C:/work", roots: ["C:/work"], browse: "child" }] };
   await mount(renderPlaces, config, ["win-work"], { catalog });
   const browse = button("Browse…");
-  assert.equal(browse.getAttribute("aria-label"), "Browse folders on win for Root 1", "a Child's Browse names its machine");
-  assert.doesNotMatch(panel().textContent, /Folders this place may use/, "the row label and hint name the roots");
+  assert.equal(browse.getAttribute("aria-label"), "Browse folders on win for Workspace folder 1", "a Child's Browse names its machine");
   await browse.fire("click");
   const dialog = document.body.querySelector("dialog");
   assert.equal(dialog.getAttribute("aria-label"), "Folders on win", "the dialog names the Child");
