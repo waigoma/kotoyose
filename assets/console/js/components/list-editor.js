@@ -14,12 +14,12 @@ import { textInput } from "./form.js";
  * @param {boolean} [options.required]
  * @param {boolean} [options.mono]
  * @param {string} [options.removeLabel]
- * @param {(input: HTMLInputElement) => HTMLElement} [options.renderInput] 入力欄に付随するコントロールを配置する
+ * @param {(input: HTMLInputElement, position: number) => { node: HTMLElement, setPosition?: (position: number) => void }} [options.renderInput] 入力欄と補助コントロールを配置する。行番号は 1 始まり。
  * @returns {{ node: HTMLElement, read: () => string[] }} `read()` keeps empty items only with keepEmpty
  */
 export function listEditor({
   value = [], itemLabel = "Item", placeholder = "", addLabel = "Add", emptyText = "None.",
-  keepEmpty = false, required = false, mono = true, removeLabel = "Remove", renderInput = (input) => input,
+  keepEmpty = false, required = false, mono = true, removeLabel = "Remove", renderInput,
 } = {}) {
   const items = [];
   const list = el("div", { class: "list-editor" });
@@ -29,6 +29,7 @@ export function listEditor({
   const render = () => {
     items.forEach((item, index) => {
       item.input.setAttribute("aria-label", `${itemLabel} ${index + 1}`);
+      item.setPosition?.(index + 1);
       item.up.disabled = index === 0;
       item.down.disabled = index === items.length - 1;
     });
@@ -50,7 +51,11 @@ export function listEditor({
     const up = el("button", { class: "btn btn-sm", type: "button", "aria-label": "Move up" }, "↑");
     const down = el("button", { class: "btn btn-sm", type: "button", "aria-label": "Move down" }, "↓");
     const remove = el("button", { class: "btn btn-sm btn-quiet-danger", type: "button" }, removeLabel);
-    const item = { input, up, down, node: el("div", { class: "list-editor-row" }, renderInput(input), up, down, remove) };
+    const rendered = renderInput?.(input, items.length + 1);
+    const item = {
+      input, up, down, setPosition: rendered?.setPosition,
+      node: el("div", { class: "list-editor-row" }, rendered?.node ?? input, up, down, remove),
+    };
     up.addEventListener("click", () => move(item, -1));
     down.addEventListener("click", () => move(item, 1));
     remove.addEventListener("click", () => {

@@ -43,6 +43,20 @@ test("a typed path that is not absolute opens at start", async () => {
   assert.equal(input.value, "~/work");
 });
 
+test("typed UNC paths open at start", async () => {
+  const { body } = installFakeDom();
+  for (const value of ["//srv/share", "\\\\srv\\share"]) {
+    const paths = [];
+    const picker = pathPicker(el("input", { value }), {
+      directories: true, loader: (path) => { paths.push(path); return loader(path); },
+    });
+    body.append(picker);
+    await button(picker, "Browse…").fire("click");
+    assert.deepEqual(paths, [""]);
+    await button(body.querySelector("dialog"), "Cancel").fire("click");
+  }
+});
+
 for (const status of [403, 404]) {
   test(`a typed path the loader rejects with ${status} falls back to start`, async () => {
     const { body } = installFakeDom();

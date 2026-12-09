@@ -183,15 +183,7 @@ async fn folders_lists_a_path_and_its_parent() {
     let path = parent.join("sample workspace");
     std::fs::create_dir_all(path.join("nested")).unwrap();
     let shown = kotoyose_runtime::folders::shown;
-    let mut url = reqwest::Url::parse("http://child.test/api/folders").unwrap();
-    url.query_pairs_mut().append_pair("path", &shown(&path));
-    let uri = format!("{}?{}", url.path(), url.query().unwrap());
-
-    let (access, _, app) = test_router(PathBuf::new());
-    let now = Instant::now();
-    let code = access.issue(now).unwrap();
-    let token = access.exchange(&code, now).unwrap().unwrap();
-    let response = call_api(&app, &access, &token, &uri, None).await;
+    let response = request_folder_path(&shown(&path)).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         body_json(response).await,
@@ -204,17 +196,40 @@ async fn folders_lists_a_path_and_its_parent() {
     );
 }
 
-#[tokio::test]
-async fn folders_rejects_relative_dotdot_and_unc() {
+async fn request_folder_path(path: &str) -> Response {
+    let mut url = reqwest::Url::parse("http://child.test/api/folders").unwrap();
+    url.query_pairs_mut().append_pair("path", path);
+    let uri = format!("{}?{}", url.path(), url.query().unwrap());
     let (access, _, app) = test_router(PathBuf::new());
     let now = Instant::now();
     let code = access.issue(now).unwrap();
     let token = access.exchange(&code, now).unwrap().unwrap();
+    call_api(&app, &access, &token, &uri, None).await
+}
+
+#[tokio::test]
+async fn folders_returns_not_found_for_a_missing_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("missing");
+    let response = request_folder_path(&kotoyose_runtime::folders::shown(&path)).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(body_json(response).await["error"].is_string());
+}
+
+#[tokio::test]
+async fn folders_rejects_a_file_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("file");
+    std::fs::write(&path, "").unwrap();
+    let response = request_folder_path(&kotoyose_runtime::folders::shown(&path)).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(body_json(response).await["error"].is_string());
+}
+
+#[tokio::test]
+async fn folders_rejects_relative_dotdot_and_unc() {
     for path in ["work", "/tmp/../x", "//srv/share", r"\\srv\share"] {
-        let mut url = reqwest::Url::parse("http://child.test/api/folders").unwrap();
-        url.query_pairs_mut().append_pair("path", path);
-        let uri = format!("{}?{}", url.path(), url.query().unwrap());
-        let response = call_api(&app, &access, &token, &uri, None).await;
+        let response = request_folder_path(path).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
         assert!(body_json(response).await["error"].is_string(), "{path}");
     }

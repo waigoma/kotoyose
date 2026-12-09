@@ -51,6 +51,7 @@ export const text = {
   noWorkspaceFolders: "No workspace folders added.",
   addWorkspaceFolder: "Add workspace folder",
   browse: "Browse…",
+  browseWorkspaceFolder: (number) => `Browse folders for workspace folder ${number}`,
   browseThisMachine: "on this machine",
   folderHome: "Home",
   localLlms: "Local LLMs",

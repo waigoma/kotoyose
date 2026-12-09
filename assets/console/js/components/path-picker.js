@@ -1,16 +1,10 @@
 import { api } from "../core/api.js";
 import { el } from "../core/dom.js";
 import { folderBrowser } from "./folder-browser.js";
-import { openFolderDialog } from "./folder-dialog.js";
+import { folderDialogButton } from "./folder-dialog.js";
 
 const browseServer = (path) => api.browse(path);
 const recoverServer = { label: "Go to home directory", path: "~" };
-
-function parentDirectory(path) {
-  const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  const rootLength = path.startsWith("/") ? 1 : 3;
-  return path.slice(0, Math.max(separator, rootLength));
-}
 
 /**
  * Wrap a path input with a Browse button. The explicit initialPath overrides the typed value.
@@ -20,39 +14,15 @@ function parentDirectory(path) {
  * @returns {HTMLElement}
  */
 export function pathPicker(input, {
-  directories = false, start = "", loader = browseServer, recover = recoverServer,
+  directories = false, loader = browseServer, recover = recoverServer,
   title, where = title === undefined && loader === browseServer ? "on this machine" : null,
-  browseWhere = "server paths",
-  buttonLabel = "Browse…", initialPath, onChoose, ...options
+  browseWhere = "server paths", ...options
 } = {}) {
   const label = input.getAttribute("aria-label");
-  const browse = el("button", {
-    class: "btn btn-sm", type: "button", "aria-haspopup": "dialog", "aria-expanded": "false",
-    "aria-label": label ? `Browse ${browseWhere} for ${label}` : null,
-  }, buttonLabel);
-  async function browseForPath() {
-    if (browse.getAttribute("aria-expanded") === "true") return;
-    const typed = input.value.trim();
-    const absolute = typed.startsWith("/") || /^[A-Za-z]:[\\/]/.test(typed);
-    const typedPath = absolute && !directories ? parentDirectory(typed) : typed;
-    browse.focus();
-    browse.setAttribute("aria-expanded", "true");
-    try {
-      const path = await openFolderDialog({
-        ...options, title: title ?? (directories ? "Choose a folder" : "Choose a file"),
-        where, directories, start, loader, recover,
-        initialPath: initialPath ?? (absolute ? typedPath : undefined), onChoose,
-      });
-      if (path === null || onChoose) return;
-      input.value = path;
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-    } finally {
-      browse.setAttribute("aria-expanded", "false");
-    }
-  }
-  browse.addEventListener("click", () => { void browseForPath(); });
-  return el("div", { class: "path-picker" }, el("div", { class: "inline-form" }, input, browse));
+  return folderDialogButton(input, {
+    ...options, directories, loader, recover, title, where,
+    accessibleLabel: label ? `Browse ${browseWhere} for ${label}` : null,
+  }).node;
 }
 
 /**

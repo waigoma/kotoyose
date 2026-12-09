@@ -719,12 +719,12 @@ async fn list_folders(
         let path = query
             .path
             .or_else(std::env::home_dir)
-            .ok_or_else(|| ApiError::internal("User home is unavailable."))?;
+            .ok_or_else(|| ApiError::internal(messages::FOLDERS_HOME_UNAVAILABLE))?;
         let raw = path.as_os_str().to_string_lossy();
         if raw.starts_with("//") || raw.starts_with(r"\\") {
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
-                "UNC paths are not supported.",
+                messages::FOLDERS_UNC_UNSUPPORTED,
             ));
         }
         #[cfg(windows)]
@@ -743,7 +743,7 @@ async fn list_folders(
         folders::list_dir(Some(&path), &[root.to_path_buf()]).map_err(folder_api_error)
     })
     .await
-    .map_err(|_| ApiError::internal("Folder listing task failed."))??;
+    .map_err(|_| ApiError::internal(messages::FOLDERS_TASK_FAILED))??;
     Ok(Json(result))
 }
 

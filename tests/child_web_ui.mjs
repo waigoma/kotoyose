@@ -1490,6 +1490,25 @@ test('folders_and_mcp_are_main_nav_pages_not_settings', async () => {
   assert.equal(ui.visible('policy-actions'), true);
 });
 
+test('workspace Browse buttons have accessible names that follow their row numbers', async () => {
+  const ui = await browser((request) => request.path === '/api/policy'
+    ? [200, policyRead({ ...emptyPolicy, workspace_roots: ['/work', '/srv/demo'] })]
+    : navReply(request));
+  await flush();
+  await ui.select('folders');
+  await flush();
+  const roots = ui.elements.get('roots');
+  const browseButtons = () => roots.all('button').filter((item) => item.textContent === 'Browse…');
+  const [first, second] = browseButtons();
+  const labels = ['Browse folders for workspace folder 1', 'Browse folders for workspace folder 2'];
+  assert.deepEqual(browseButtons().map((item) => item.getAttribute('aria-label')), labels);
+
+  const down = roots.all('button').find((item) => item.getAttribute('aria-label') === 'Move down');
+  await down.fire('click');
+  assert.deepEqual(browseButtons(), [second, first]);
+  assert.deepEqual(browseButtons().map((item) => item.getAttribute('aria-label')), labels);
+});
+
 test('choosing a workspace folder updates only its row and marks the policy dirty', async () => {
   const ui = await browser((request) => {
     if (request.path === '/api/policy') {

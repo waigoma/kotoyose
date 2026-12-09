@@ -1,10 +1,10 @@
 import { text } from '../text.js';
-import { byId, button, confirmAction, element, field, message } from '../view.js';
+import { byId, button, confirmAction, field, message } from '../view.js';
 import { childFolderLoader } from '../folders.js';
 import { api, closed, operate } from '../session.js';
 import { activePage, selectPage } from '../nav.js';
 import { card } from '../console/components/card.js';
-import { openFolderDialog } from '../console/components/folder-dialog.js';
+import { folderDialogButton } from '../console/components/folder-dialog.js';
 import { kvEditor } from '../console/components/kv-editor.js';
 import { listEditor } from '../console/components/list-editor.js';
 import { emptyState } from '../console/components/states.js';
@@ -37,32 +37,15 @@ function policyList(value, itemLabel, addLabel, { required = false, mono = true,
   });
 }
 
-function workspacePathInput(input) {
-  const browse = button(text.browse, async () => {
-    if (closed || browse.getAttribute('aria-expanded') === 'true') return;
-    const typed = input.value.trim();
-    const initialPath = /^(?:\/(?!\/)|[A-Za-z]:[\\/])/.test(typed) ? typed : undefined;
-    browse.focus();
-    browse.setAttribute('aria-expanded', 'true');
-    try {
-      const path = await openFolderDialog({
-        where: text.browseThisMachine, loader: childFolderLoader(), initialPath, startLabel: text.folderHome,
-      });
-      if (path === null || closed || !input.isConnected) return;
-      input.value = path;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-    } finally {
-      browse.setAttribute('aria-expanded', 'false');
-    }
+function workspacePathInput(input, position) {
+  const browse = folderDialogButton(input, {
+    where: text.browseThisMachine, loader: childFolderLoader(), startLabel: text.folderHome,
+    buttonLabel: text.browse, accessibleLabel: text.browseWorkspaceFolder(position),
   });
-  browse.setAttribute('aria-haspopup', 'dialog');
-  browse.setAttribute('aria-expanded', 'false');
-  const wrapper = element('div', 'path-picker');
-  const row = element('div', 'inline-form');
-  row.append(input, browse);
-  wrapper.append(row);
-  return wrapper;
+  return {
+    node: browse.node,
+    setPosition: (number) => browse.button.setAttribute('aria-label', text.browseWorkspaceFolder(number)),
+  };
 }
 
 async function confirmPolicyDiscard() {
