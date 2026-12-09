@@ -169,7 +169,7 @@ const cases = {
     assert.equal(dialog.getAttribute("aria-label"), "Choose a file");
     assert.equal(document.activeElement, path);
     await button("sub", dialog).fire("click");
-    const parent = button("Parent directory", dialog);
+    const parent = button("Parent folder", dialog);
     parent.focus();
     await panel.fire("keydown", key("ArrowDown"));
     assert.equal(document.activeElement, button("prompt.md", dialog));

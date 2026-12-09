@@ -32,7 +32,7 @@ export function pathPicker(input, {
  */
 export function placePathPicker({
   onChoose, buttonLabel = "Browse…", browseWhere = "server paths", title = "Server file browser",
-  loader = browseServer, recover = recoverServer, chooseLabel = "Choose this directory", ...options
+  loader = browseServer, recover = recoverServer, chooseLabel = "Choose this folder", ...options
 } = {}) {
   if (typeof onChoose !== "function") throw new TypeError("placePathPicker requires onChoose to be a function");
   const browse = el("button", {
@@ -61,7 +61,7 @@ export function placePathPicker({
     });
     root.append(browser.node);
     browse.setAttribute("aria-expanded", "true");
-    browser.focus();
+    browser.node.focus();
   });
   const root = el("div", { class: "path-picker" }, browse);
   return root;

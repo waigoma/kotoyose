@@ -138,3 +138,15 @@ test("placePathPicker lists through folderBrowser inline", async () => {
   assert.equal(button(panel, "site").className, "folder-row");
   assert.equal(body.querySelector("dialog"), null);
 });
+
+test("the inline folder browser focuses its panel, not the path field", async () => {
+  const { body, document } = installFakeDom();
+  const picker = placePathPicker({ loader, onChoose() {} });
+  body.append(picker);
+  const browse = button(picker, "Browse…");
+  await browse.fire("click");
+  await flush();
+  const panel = picker.querySelector("section");
+  assert.notEqual(document.activeElement, panel.querySelector("input"));
+  assert.notEqual(document.activeElement, browse);
+});

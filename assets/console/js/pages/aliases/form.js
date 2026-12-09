@@ -58,7 +58,7 @@ function modelChip(option, catalog) {
   return chip;
 }
 
-function flatModelControl(initial, connection, connections, models, onChange) {
+function flatModelControl(initial, connection, connections, models, onChange, preferFirst = false) {
   const custom = inputControl("Model", "", { nullable: false });
   const options = [];
   const pick = pickerButton({ label: "Model", value: OTHER_MODEL.value, options, onChange });
@@ -66,8 +66,8 @@ function flatModelControl(initial, connection, connections, models, onChange) {
   const isOther = () => pick.value === OTHER_MODEL.value;
   const update = (selected = isOther() ? null : pick.value) => {
     const driver = connections?.[connection.read()]?.driver;
-    const offered = driver ? models.filter((model) => model.driver === driver)
-      .map((model) => ({ value: model.model, label: modelLabel(model) })) : [];
+    const offered = driver ? [...new Map(models.filter((model) => model.driver === driver)
+      .map((model) => [model.model, { value: model.model, label: modelLabel(model) }])).values()] : [];
     options.splice(0, options.length, ...offered, OTHER_MODEL);
     const hasSelection = offered.some(({ value }) => value === selected);
     if (selected && !hasSelection) custom.input.value = selected;
@@ -81,6 +81,8 @@ function flatModelControl(initial, connection, connections, models, onChange) {
     else custom.input.removeAttribute("required");
   };
   update(initial);
+  // A new alias starts on the first offered model rather than an empty Other… field.
+  if (preferFirst && !initial && options.length > 1) pick.setValue(options[0].value);
   return { node, read: () => isOther() ? custom.read() : pick.value, update, show };
 }
 
@@ -94,7 +96,7 @@ function workingDirectoryPicker(input, place) {
 }
 
 /** Build the alias editor and read its PUT body in the active mode. */
-export function aliasForm(value, { config = {}, children = [], catalog = null, mcpStatus = null, tags = null } = {}) {
+export function aliasForm(value, { config = {}, children = [], catalog = null, mcpStatus = null, tags = null, isNew = false } = {}) {
   const compose = value.compose || {};
   const controls = [];
   let current = aliasFormOf(value);
@@ -132,7 +134,7 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
   const connection = picker(FLAT, "connection", "Connection", value.connection || connections[0] || "", choices(connections),
     () => { flatModel.update(); reasoning.update(effortOptions(flatSteps())); showForm(current); });
   const flatModel = register(FLAT, "model", flatModelControl(value.model, connection, config.connections, catalog?.models || [],
-    () => showForm(current)));
+    () => showForm(current), isNew));
   const namedPlace = picker(COMPOSE, "named_place", "Named place", compose.place ?? places[0]?.value ?? "", places);
   const place = picker(FLAT, "place", "Place", value.place || "local", choices(["local", "isolated", ...children.map(({ name }) => `child:${name}`)]),
     (next) => {

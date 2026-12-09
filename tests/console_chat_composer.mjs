@@ -1415,7 +1415,7 @@ composerTest("Open folder turns the machine panel into the folder browser, and P
   assert.equal(list.hidden, true);
   assert.equal(back.hidden, false);
   const tools = view.all("div").find((node) => node.className === "path-picker-tools");
-  assert.deepEqual(tools.all("button").map((b) => b.textContent), ["Home", "Parent directory", "Add"]);
+  assert.deepEqual(tools.all("button").map((b) => b.textContent), ["Home", "Parent folder", "Add"]);
   const folder = button("proj");
   assert.equal(folder.className, "folder-row", "the folders follow the toolbar");
   assert.equal(folder.querySelector("span").className, "folder-row-icon");

@@ -157,3 +157,10 @@ test("Chat keeps compact folder rows, inset glyphs and a larger mobile touch tar
   assert.match(chat, /\.chat-selection-side \.folder-row \{ min-height: 40px; \}/);
   assert.doesNotMatch(chat, /\.path-entry(?:\.path-dir| \.place-tag)/);
 });
+
+test("the Host list search sticks only in the desktop split, where the list scrolls", () => {
+  const base = readFileSync(new URL("../assets/console/css/base.css", import.meta.url), "utf8");
+  const desktop = base.match(/@media \(min-width: 960px\) \{([\s\S]*?)^\}/m)?.[1] ?? "";
+  assert.match(rule(desktop, ".entity-list-pane > .entity-list-search"), /position: sticky;/);
+  assert.doesNotMatch(base.replace(desktop, ""), /entity-list-search \{[^}]*position: sticky;/);
+});

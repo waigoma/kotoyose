@@ -1181,6 +1181,15 @@ test("the model picker lists the connection driver's models", async () => {
   assert.equal(button("Model", saved.model).getAttribute("title"), "Opus 5.5");
 });
 
+test("a new alias opens on the first offered model and lists each model once", async () => {
+  const catalog = { models: [...aliasCatalog.models, aliasCatalog.models[0]] };
+  const { body, model } = mountAliasForm({ connection: "claude" }, { config: aliasConnections, catalog, isNew: true });
+  assert.equal(button("Model", model).getAttribute("title"), "Opus 5.5");
+  assert.equal(body().model, "claude-opus-5-5");
+  await button("Model", model).fire("click");
+  assert.deepEqual(menuLabels(), ["Opus 5.5", "Other…"]);
+});
+
 test("a saved model outside the catalog opens as Other… and saves unchanged", async () => {
   const { body, model } = mountAliasForm({ connection: "claude", model: "my-model" }, {
     config: aliasConnections, catalog: aliasCatalog,

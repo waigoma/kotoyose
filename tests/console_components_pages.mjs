@@ -217,7 +217,7 @@ test("model editor lays its fields out as property rows", async () => {
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"]);
   assert.ok(withClass(panel(), "prop-rows").length);
   const labels = withClass(panel(), "prop-label").map((node) => node.textContent);
-  for (const label of ["Label", "Context window", "Default effort", "Allowed efforts", "Input", "Output"]) {
+  for (const label of ["Label", "Context window", "Default effort", "Allowed efforts", "Input price", "Output price"]) {
     assert.ok(labels.includes(label), label);
   }
 });
@@ -489,7 +489,7 @@ test("place roots: the folder picker keeps the shared picker's keyboard, status 
   await section.fire("keydown", keydown("ArrowDown"));
   assert.equal(document.activeElement, button("web", dialog));
   await button("web", dialog).fire("click");
-  assert.match(dialog.textContent, /This directory is empty\./);
+  assert.match(dialog.textContent, /No folders here\./);
   await dialog.fire("keydown", keydown("Escape"));
   assert.equal(dialog.isConnected, false);
   assert.equal(browse.getAttribute("aria-expanded"), "false");
@@ -710,7 +710,8 @@ const hiddenWithin = (node) => { for (let n = node; n; n = n.parent) if (n.hidde
 const formControls = () => ["input", "select", "textarea"].flatMap((tag) => panel().all(tag));
 
 test("alias_form_required_follows_the_mode: a hidden control is never required", async () => {
-  await mountAlias(aliasConfig, ["new"]);
+  // With no offered models a new alias opens on Other…, so the Model field is the one that is required.
+  await mountAlias(aliasConfig, ["new"], { catalog: { ...aliasCatalog, models: [] } });
   assert.notEqual(control("Model").getAttribute("required"), null, "Flat requires Model");
   button("A toolset").click();
   await flush();
@@ -725,7 +726,7 @@ test("alias_form_required_follows_the_mode: a hidden control is never required",
 test("alias_form_flat_compose_flat_keeps_typed_values and a new alias saves in Flat mode", async () => {
   const writes = [];
   api.putAlias = async (...args) => writes.push(args);
-  await mountAlias(aliasConfig, ["new"]);
+  await mountAlias(aliasConfig, ["new"], { catalog: { ...aliasCatalog, models: [] } });
   await type(control("Name"), "fresh");
   await type(control("Model"), "claude-x");
   await type(control("Description"), "Typed");
@@ -771,7 +772,7 @@ test("place roots: the folder picker is titled after the place's machine and the
   await mount(renderPlaces, config, ["win-work"], { catalog });
   const browse = button("Browse…");
   assert.equal(browse.getAttribute("aria-label"), "Browse folders on win for Root 1", "a Child's Browse names its machine");
-  assert.match(panel().textContent, /Folders this place may use/);
+  assert.doesNotMatch(panel().textContent, /Folders this place may use/, "the row label and hint name the roots");
   await browse.fire("click");
   const dialog = document.body.querySelector("dialog");
   assert.equal(dialog.getAttribute("aria-label"), "Folders on win", "the dialog names the Child");
@@ -1181,6 +1182,8 @@ test("model_editor_saves_both_prices_or_neither", async () => {
   await mount(renderModels, modelConfig, ["openrouter/openai/gpt-x"], { catalog });
   assert.equal(control("Input price").getAttribute("placeholder"), "2", "the price in effect shows through");
   assert.equal(control("Output price").getAttribute("placeholder"), "10");
+  assert.equal(panel().all("div").some((node) => node.getAttribute("aria-label") === "Price, USD per 1M tokens"), false, "the price is two top-level rows");
+  assert.match(panel().textContent, /USD per 1M tokens/);
   await type(control("Description"), "Keep the bundled price.");
   await submit();
   assert.equal(Object.hasOwn(puts[0][1], "price"), false);

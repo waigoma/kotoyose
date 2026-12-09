@@ -52,7 +52,10 @@ export function openFolderDialog({
     document.body.append(dialog);
     if (dialog.showModal) dialog.showModal();
     else dialog.setAttribute("open", "");
-    browser.focus();
+    // A touch screen raises the keyboard on the path field, so only a fine pointer starts there.
+    const fine = globalThis.matchMedia?.("(pointer: fine)")?.matches ?? true;
+    if (fine) browser.focus();
+    else browser.node.focus();
   });
 }
 

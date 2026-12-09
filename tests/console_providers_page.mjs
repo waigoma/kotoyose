@@ -405,6 +405,15 @@ test("connection editor lays its fields out as property rows", async () => {
   }
 });
 
+test("the quota checkbox sits in a label so its text toggles it", async () => {
+  rows = moreConnections;
+  await show("#/providers/claude/connection/claude-sub");
+  const label = control("input", "Show quota on Dashboard").closest("label");
+  assert.ok(label);
+  assert.equal(label.className, "check");
+  assert.match(label.textContent, /Show on Dashboard/);
+});
+
 test("the inline API key editor selects shared Secrets or an environment variable", async () => {
   rows = moreConnections;
   api.secrets = async () => ({ secrets: [{ name: "team-key", set: true }, { name: "backup", set: false }] });

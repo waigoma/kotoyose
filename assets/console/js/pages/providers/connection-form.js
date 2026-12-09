@@ -113,7 +113,7 @@ export function connectionForm(conn, { secrets, connections, refresh, defaultPro
     { label: "Environment variable", control: env },
     { label: "Base URL", control: baseUrl },
     { label: "Data policy", control: dataPolicy },
-    { label: "Show quota on Dashboard", control: showQuota },
+    { label: "Show quota on Dashboard", control: el("label", { class: "check" }, showQuota, "Show on Dashboard") },
   ]);
   const sync = () => {
     pathFields.forEach(({ control }) => rows.setRowHidden(control, kind.value !== "subscription"));

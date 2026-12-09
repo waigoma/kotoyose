@@ -778,6 +778,14 @@ test('the list search filters entries by name without marking the policy edited'
   assert.deepEqual(mcpNames(ui), ['alpha', 'beta', 'gamma']);
 });
 
+test('Enter in the MCP search does not submit the policy form', async () => {
+  const policy = { ...emptyPolicy, mcp: { alpha: { command: 'node', args: [], env: {} } } };
+  const ui = await mcpFixture({ policy });
+  const enter = { key: 'Enter', bubbles: true, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+  await ui.elements.get('mcp-search').fire('keydown', enter);
+  assert.equal(enter.defaultPrevented, true);
+});
+
 test('a host offer editor shows its status and Approve posts the reviewed version', async () => {
   const fingerprint = 'a'.repeat(64);
   const version = 'b'.repeat(64);
@@ -1845,6 +1853,15 @@ test('every Child page shares one centred width and the overview keeps no privat
   assert.match(css, /^\.child \.page \{ width: 100%; max-width: 1280px; margin-inline: auto; \}$/m);
   assert.doesNotMatch(css, /#overview \{[^}]*max-width/);
   assert.doesNotMatch(css, /^#(?:settings|providers|folders|mcp)\s*\{[^}]*max-width/m);
+  assert.match(css, /^\.child \.main \{ max-width: none; \}$/m);
+});
+
+test('the Child MCP list scrolls in its own column with a sticky search on desktop only', () => {
+  const css = asset('style.css');
+  const desktop = css.match(/@media \(min-width: 960px\) \{([\s\S]*?)^\}/m)?.[1] ?? '';
+  assert.match(desktop, /#mcp-list \{[^}]*overflow-y: auto;/);
+  assert.match(desktop, /\.mcp-list > \.entity-list-search \{[^}]*position: sticky;/);
+  assert.doesNotMatch(css.replace(desktop, ''), /\.mcp-list > \.entity-list-search \{[^}]*position: sticky;/);
 });
 
 test('sidebar foot truncates the connection text inside the sidebar and keeps the full text in a title', async () => {

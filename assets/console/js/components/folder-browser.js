@@ -102,7 +102,7 @@ export function folderBrowser({
         ...(data.files || []),
       ];
       status.classList.remove("is-error");
-      status.textContent = items.length === 0 ? "This directory is empty." : (data.truncated ? "The list is truncated. Type a path to go further." : "");
+      status.textContent = items.length === 0 ? "No folders here." : (data.truncated ? "The list is truncated. Type a path to go further." : "");
 
       chooseCurrent.disabled = !shown || choosing;
       note.hidden = true;
@@ -114,7 +114,7 @@ export function folderBrowser({
         chooseCurrent.setAttribute("title", hint ?? "");
       }
       const back = shown ? button(startLabel, () => load(start), "path-nav") : null;
-      const parent = data.parent ? button("Parent directory", () => load(data.parent), "path-nav") : null;
+      const parent = data.parent ? button("Parent folder", () => load(data.parent), "path-nav") : null;
       navigation.replaceChildren(...[back, parent].filter(Boolean));
       rows.replaceChildren(...items.filter((entry) => entry.is_dir || !directories).map((entry) =>
         entryRow(entry, () => entry.is_dir ? load(entry.path) : choose(entry.path))));
