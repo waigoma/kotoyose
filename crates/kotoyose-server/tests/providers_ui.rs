@@ -333,17 +333,11 @@ async fn console_crud_settings_machine_and_tools_contracts() {
         .0,
         StatusCode::UNPROCESSABLE_ENTITY
     );
-    assert_eq!(
-        request(&app, "PUT", "/admin/settings", json!({"extra":42}), true)
-            .await
-            .0,
-        StatusCode::OK
-    );
-    let (_, settings) = request(&app, "GET", "/admin/settings", json!({}), false).await;
-    assert_eq!(settings["provider_order"], order["provider_order"]);
-    assert_eq!(settings["extra"], 42);
     let saved = ConfigV2::from_yaml_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert!(saved.settings.contains_key("provider_order"));
+    assert_eq!(
+        json!(saved.settings["provider_order"]),
+        order["provider_order"]
+    );
     let (status, machine) = request(&app, "GET", "/admin/machine", json!({}), false).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(machine["platform"], std::env::consts::OS);
@@ -383,59 +377,79 @@ async fn console_crud_settings_machine_and_tools_contracts() {
 }
 
 #[tokio::test]
-async fn settings_mask_secrets_on_read_and_write_and_delete_empty_values() {
-    let state = AppState::new(
+async fn generic_settings_routes_are_gone() {
+    let app = build_router(AppState::new(
         ConfigV2::default(),
+        None,
+        StoragePool::memory(),
+        AdminAuthConfig::new("admin", None),
+        None,
+    ));
+    for method in ["GET", "PUT"] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri("http://localhost/admin/settings")
+                    .header("origin", "http://localhost")
+                    .header("x-kotoyose-admin", "1")
+                    .header("content-type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                response.status(),
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            ),
+            "{method}: {}",
+            response.status()
+        );
+    }
+}
+
+#[tokio::test]
+async fn provider_order_route_rejects_other_keys() {
+    let config = ConfigV2::from_yaml_str(
+        "version: 2\nsettings:\n  anthropic_auth_token: legacy-token\n  anthropic_base_url: https://fixture.invalid\n"
+    ).unwrap();
+    let original = config.settings.clone();
+    let state = AppState::new(
+        config,
         None,
         StoragePool::memory(),
         AdminAuthConfig::new("admin", None),
         None,
     );
     let app = build_router(state.clone());
-    let updates = json!({"anthropic_auth_token":"plaintext-1234","openai_api_key":"plaintext-5678","anthropic_api_key":"secret:anthropic","custom_password":"秘密あいうえお","empty_token":null,"migration_v1_subscription_secrets":{"connection":"internal-plaintext"},"ordinary":42});
-    let (status, written) = request(&app, "PUT", "/admin/settings", updates, true).await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, read) = request(&app, "GET", "/admin/settings", json!({}), false).await;
-    assert_eq!(written["settings"], read);
-    assert_eq!(
-        read["anthropic_auth_token"],
-        json!({"set":true,"hint":"…1234"})
-    );
-    assert_eq!(read["openai_api_key"], json!({"set":true,"hint":"…5678"}));
-    assert_eq!(
-        read["anthropic_api_key"],
-        json!({"set":true,"hint":"secret:anthropic","secret":"anthropic"})
-    );
-    assert_eq!(read["custom_password"]["hint"], "…いうえお");
-    assert_eq!(read["empty_token"], json!({"set":false}));
-    assert!(read.get("migration_v1_subscription_secrets").is_none());
-    assert!(!written.to_string().contains("plaintext"));
-    let (_, config) = request(&app, "GET", "/admin/config", json!({}), false).await;
-    assert_eq!(config["settings"], read);
-    assert!(!config.to_string().contains("plaintext"));
-    assert!(
-        config["settings"]
-            .get("migration_v1_subscription_secrets")
-            .is_none()
-    );
-
-    let (_, deleted) = request(
+    for body in [
+        json!({"anthropic_auth_token":"x"}),
+        json!({"provider_order":["claude"],"anthropic_auth_token":"x"}),
+    ] {
+        let (status, _) = request(&app, "PUT", "/admin/settings/provider-order", body, true).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(state.config.read().await.settings, original);
+    }
+    let (status, response) = request(
         &app,
         "PUT",
-        "/admin/settings",
-        json!({"anthropic_auth_token":""}),
+        "/admin/settings/provider-order",
+        json!({"provider_order":["claude"]}),
         true,
     )
     .await;
-    assert!(deleted["settings"].get("anthropic_auth_token").is_none());
-    assert!(
-        !state
-            .config
-            .read()
-            .await
-            .settings
-            .contains_key("anthropic_auth_token")
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response["settings"]["anthropic_auth_token"]["set"], true);
+    assert!(!response.to_string().contains("legacy-token"));
+    let mut expected = original;
+    expected.insert(
+        "provider_order".into(),
+        serde_yaml_ng::to_value(["claude"]).unwrap(),
     );
+    assert_eq!(state.config.read().await.settings, expected);
 }
 
 #[tokio::test]

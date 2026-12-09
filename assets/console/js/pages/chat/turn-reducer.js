@@ -43,6 +43,8 @@ export function createTurnRecord({
   attachments = [],
   startedAt = Date.now(),
   approvals = [],
+  turnOrigin = null,
+  wakeNotices = null,
 }) {
   return {
     conversationKey,
@@ -76,6 +78,8 @@ export function createTurnRecord({
     title,
     prompt,
     attachments,
+    turnOrigin: turnOrigin ?? null,
+    wakeNotices: Array.isArray(wakeNotices) ? wakeNotices : null,
     insightsVersion: 0,
   };
 }
@@ -104,6 +108,21 @@ export function applyTurnListItem(record, item) {
   if (!record.model && typeof item.model === "string" && item.model.trim()) {
     record.model = item.model.trim();
     changed = true;
+  }
+  if (typeof item.turn_origin === "string" && item.turn_origin.trim()) {
+    const nextOrigin = item.turn_origin.trim();
+    if (record.turnOrigin !== nextOrigin) {
+      record.turnOrigin = nextOrigin;
+      changed = true;
+    }
+  }
+  if (Array.isArray(item.wake_notices)) {
+    const prevSig = record.wakeNotices ? JSON.stringify(record.wakeNotices) : null;
+    const nextSig = JSON.stringify(item.wake_notices);
+    if (prevSig !== nextSig) {
+      record.wakeNotices = item.wake_notices;
+      changed = true;
+    }
   }
   return changed;
 }
@@ -225,6 +244,12 @@ function applyKotoyoseEvent(entry, parsed, frameSeq, effects) {
       }
       if (parsed.context_breakdown && typeof parsed.context_breakdown === "object") {
         record.contextBreakdown = parsed.context_breakdown;
+      }
+      if (typeof parsed.turn_origin === "string" && parsed.turn_origin.trim()) {
+        record.turnOrigin = parsed.turn_origin.trim();
+      }
+      if (Array.isArray(parsed.wake_notices)) {
+        record.wakeNotices = parsed.wake_notices;
       }
       record.insightsVersion += 1;
       if (entry.cancelRequested && record.turnId) {

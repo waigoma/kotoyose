@@ -52,27 +52,55 @@ async fn main() -> anyhow::Result<()> {
     let child_home = kotoyose_server::child_mtls::child_home();
     kotoyose_server::child_mtls::initialize(&child_home, &state)?;
     tracing::info!(update_dir = %state.update_dir.display(), "Child update publication directory");
-    let shutdown = shutdown_signal().shared();
-    if let Ok(port) = std::env::var("KOTOYOSE_CHILD_PORT") {
+    let update = state.host_update.clone();
+    update.spawn_background_checks();
+    let restart = update.clone();
+    let shutdown = async move {
+        tokio::select! {
+            () = shutdown_signal() => {}
+            () = restart.restart_requested() => {}
+        }
+    }
+    .shared();
+    let child = if let Ok(port) = std::env::var("KOTOYOSE_CHILD_PORT") {
         let port = port
             .parse::<u16>()
             .context("KOTOYOSE_CHILD_PORT must be a port number")?;
         let bind = std::env::var("KOTOYOSE_CHILD_BIND").unwrap_or_else(|_| "0.0.0.0".into());
-        let child = kotoyose_server::child_mtls::serve(
-            &bind,
-            port,
-            child_home,
-            state.clone(),
-            shutdown.clone(),
-        );
-        let http = axum::serve(listener, build_router(state)).with_graceful_shutdown(shutdown);
-        tokio::try_join!(child, async { http.await.map_err(anyhow::Error::from) })?;
+        let state = state.clone();
+        let shutdown = shutdown.clone();
+        Some(tokio::spawn(async move {
+            kotoyose_server::child_mtls::serve(&bind, port, child_home, state, shutdown).await
+        }))
     } else {
-        axum::serve(listener, build_router(state))
+        None
+    };
+    let router = build_router(state.clone());
+    let http = tokio::spawn(async move {
+        axum::serve(listener, router)
             .with_graceful_shutdown(shutdown)
-            .await?;
+            .await
+    });
+    tokio::spawn(kotoyose_server::delegation::recover(state));
+    let serve = async {
+        if let Some(child) = child {
+            tokio::try_join!(async { child.await? }, async {
+                http.await?.map_err(anyhow::Error::from)
+            },)?;
+        } else {
+            http.await??;
+        }
+        Ok(())
+    };
+    tokio::pin!(serve);
+    tokio::select! {
+        biased;
+        () = update.restart_requested() => {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), serve).await;
+            std::process::exit(75);
+        }
+        result = &mut serve => result,
     }
-    Ok(())
 }
 
 async fn bootstrap(started_at: DateTime<Utc>) -> anyhow::Result<std::sync::Arc<AppState>> {
@@ -95,10 +123,9 @@ async fn bootstrap(started_at: DateTime<Utc>) -> anyhow::Result<std::sync::Arc<A
     };
     let pool = StoragePool::from_env().await?;
     let storage_mode = if let Some(pg) = pool.pg_pool() {
-        const RESTART_REASON: &str = "server restarted during turn";
         // DB は Host 1 台で使う前提。起動前から残っている処理中の行を回収する。
         SessionRepository::new(pg)
-            .fail_stale_in_progress(started_at, RESTART_REASON)
+            .fail_stale_in_progress(started_at, kotoyose_storage::RESTART_REASON)
             .await
             .context("failed to reconcile interrupted turns")?;
         "postgres"

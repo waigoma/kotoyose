@@ -1,5 +1,39 @@
 # Kotoyose の変更履歴
 
+## 2.4.0 (2026-12-09)
+
+v2.4 では、`start_agent` で頼んだ非同期の子を親の turn から切り離しました。子は親の会話に属し、turn をまたいで動き続け、終わると親が自動で起きて続きの作業を進めます。あわせて、Host を Console から更新できるようにし、Console の左メニューと Child の画面を作り直しました。後半では、フォルダーの選択、Alias のモデル選択、Models の編集欄など、Host と Child の設定画面の見た目と操作を揃えています。
+
+### 追加・修正
+
+- `start_agent` の子は、親の turn が終わる、または利用者が turn を止めても取り消されません。同じ会話のどの turn からも `agent_status` / `cancel_agent` で扱えます。`ask_agent` の寿命は変わりません。
+- 子の台帳を会話単位にし、上限を会話ごとの同時 4 件、1 時間 60 件 (従来は 32 件) にしました。API キーで直接つなぐ場合の上限は変わりません。
+- 非同期の子の実行時間の上限を、子の alias の `timeout_seconds`、なければ 60 分にしました (承認待ちを除く)。toolset と flat な alias の `background` (`auto_wake`、`timeout_minutes`) で調整できます。
+- 非同期の子が終わると、管理者の会話を自動で起こし、結果を `<agent-notification>` として渡します。オーナーの送信に未配達の通知があれば、そのメッセージに添えます。連続で起こす回数は既定 30 回で、0 で無効にできます。
+- `agent_status` に `wait_seconds` (最大 300) を追加しました。取り消された子には理由を返します。
+- Host の再起動で止まった子と、親に渡していない子の結果を記録から復元し、起動後に親を起こします。親の会話を削除すると、その会話の子も取り消します。
+- Console のチャットに Agents パネルを追加し、動いている子の確認、停止、承認への回答ができます。サイドバーに子が動いている会話の印を付け、自動で始まった turn を区切りの行と Monitor の `Auto` の印で示します。
+- Console の動作中 turn の一覧から、子のターンを除きました。
+- Console の設定画面を 2 ペインにし、左の一覧で名前の検索やタグごとの確認、右の編集欄で設定の変更ができるようにしました。Aliases、Toolsets、MCPs の編集欄を整理し、保存ボタンと `⋯` メニューを上部にまとめました。
+- Host Console の Providers と Models を、左の一覧から選び、右の欄で編集できる画面にしました。広い画面では一覧を表示したまま、右の編集欄だけをスクロールできます。Host と Child でプロバイダーを製品名で表示し、API キーは共通の Secrets から選べます。
+- Console の MCPs で、接続確認で取得したツール名と説明を一覧表示し、検索できるようにしました。
+- Console の左メニューを整理し、Host 名のメニューから Settings (General / Updates / Endpoint / Secrets / Limits) を開くようにしました。旧 URL は新しい画面へ転送します。
+- Settings › Updates で、GitHub Releases の確認、sha256 の検証、実行ファイルの差し替えができます。systemd 下では自動で再起動し、実行中の turn は待つか中断するかを選べます。見張り役がない場合は手動の再起動を案内します。Linux x64 の Host のみ対応します。
+- Child の画面を Overview / Providers / Settings に作り直しました。Overview に要対応のカード、Providers に一覧と詳細、Settings に節分けを置き、左下の Child メニューから Settings や停止を開けます。
+- Child の画面を再読み込みしても、セッションを保つようにしました。
+- Windows の Child の実行ファイルとインストーラーに、Kotoyose のアイコンを付けました。Console と Child、トレイにも Kotoyose のロゴを表示します。
+- 新しい版があると、Console の Dashboard と Child の Overview にカードで知らせます。
+- フォルダーの選択を Host と Child で共通のダイアログにしました。Alias の作業フォルダー、Places の Workspaces、Child の Workspaces で、そのマシンのフォルダーをたどって選べます。
+- Child の MCP servers を Host と同じ一覧と編集欄の画面にし、Host から提供されたサーバーも同じ画面で確認できるようにしました。
+- Alias のモデル選択を、A toolset と Its own list の両方で、provider ごとに見出しを付けた 1 つの一覧にしました。Its own list では接続がモデルから自動で決まり、複数の接続が使えるときだけ `via` で選べます。Tools from はフォームの先頭に移しました。
+- Models の Preferred connections を、そのモデルを動かせる接続だけを候補にした順序付きの一覧にしました。Cost は空のとき出力単価から自動の値を表示します。
+- agy など ACP のモデルでも、agent が報告した effort を Models、Aliases、Chat で選べるようにし、保存時の検証で弾かないようにしました。
+- Places の Roots を Workspaces、Working directory を Starts in と呼ぶようにしました。設定のキー (`roots` / `cwd`) は変わりません。
+- メニューの行を枠のない一覧にし、説明が重ならないようにしました。開いたメニューがスクロールで横にずれる問題、Models の画面全体がスクロールする問題も直しました。
+- setup-token を保存した Claude の接続で、`config_dir` が無いという警告を出さないようにしました。
+- grok の週の使用量が 0 で使用率が省かれた場合も、使用枠を 0% として表示します。
+- Secrets の、どこからも読まれていなかった「Server settings」(Anthropic の auth token と base URL) を削除しました。
+
 ## 2.3.0 (2026-12-07)
 
 v2.3 では、v2.2 で作った Chat と委譲を本番で使いながら整えました。委譲の `compose.place` の既定化と `list_agents` の案内、Child で動くチャットからの委譲、`worktree: true` による専用 worktree での実行を入れています。ターンの TTFT と tok/s をサーバーで記録し、Fork & Send の引き継ぎを区切りとして確認できるようにしました。Chat の Rewind で、過去のメッセージの直前から会話を分岐できます。あわせて、Child の画面からの CLI ログイン (Windows の Antigravity を含む) と、ログイン状態の確認を一元化しました。

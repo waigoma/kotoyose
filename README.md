@@ -1,4 +1,4 @@
-# Kotoyose v2.3.0 (Pure Rust)
+# Kotoyose v2.4.0 (Pure Rust)
 
 **ことばひとつで、いつもの AI を呼び寄せる。**
 
@@ -36,11 +36,11 @@ Linux で隔離実行 (`place: isolated`) を使う場合は `bwrap` が必要�
 PostgreSQL は任意です。未設定の場合、Host はインメモリで動作します。
 
 公開リポジトリの GitHub Releases から `kotoyose-<版>-linux-x64.tar.gz` と対応する `.sha256` を同じディレクトリにダウンロードします。
-以下の `2.3.0` は、ダウンロードした版に置き換えてください。
+以下の `2.4.0` は、ダウンロードした版に置き換えてください。
 SHA-256 の照合に成功すると展開に進みます。
 
 ```sh
-version=2.3.0
+version=2.4.0
 archive="kotoyose-${version}-linux-x64.tar.gz"
 sha256sum -c "${archive}.sha256" && tar -xzf "$archive" && cd "kotoyose-${version}"
 ```
@@ -108,7 +108,7 @@ MCP の headers / env には `secret:NAME` で Secrets を参照でき、Console
 
 ## Windows と Linux の Child
 
-`kotoyose-child-app` v2.3.0 は Pure Rust の子機エージェントです。
+`kotoyose-child-app` v2.4.0 は Pure Rust の子機エージェントです。
 Windows インストーラーは 14 MB で、Python の同梱はありません。
 Host に `KOTOYOSE_CHILD_PORT=8443` を設定して mTLS WebSocket を有効にし、Child の登録後、子機側で provider と workspace を許可します。
 `Operation::Turn` / `Status` / `Quota` / `SessionCollect` と、`app-update/1` による自動更新に対応します。
@@ -126,7 +126,7 @@ Linux の隔離実行は `bwrap` の `--unshare-all --share-net --cap-drop ALL` 
 バイナリとツールを厳密な読み取り専用 bind で公開し、Host の secret を除外します。
 Full 権限には明示的な `Surface::Full` の認可が必要で、Child の unrestricted 実行には子機側の承認も必要です。
 `/admin/browse` と `/admin/imports/run` は allowed-roots を強制します。
-`/admin/settings` と `/admin/config` は secret をマスクし、`output_guard` は出力中の secret を除去します。
+`GET /admin/config` と `PUT /admin/settings/provider-order` のレスポンスは secret をマスクし、`output_guard` は出力中の secret を除去します。
 設定の詳細は [利用ガイド](docs/usage-guide.md)、脆弱性報告は [Security policy](SECURITY.md) を参照してください。
 
 ## 検証

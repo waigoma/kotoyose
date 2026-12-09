@@ -1,6 +1,6 @@
 // Provider identity (names, monogram marks, grouped panels) and child-presence badges, shared by several pages.
 
-import { dot } from "./badge.js";
+import { canonicalProviderId, providerName, PROVIDER_NAME_TABLE } from "./provider-names.js";
 import { el } from "../core/dom.js";
 import { api } from "../core/api.js";
 import { authLabel, authTone, checkingBadge, isCheckingUnknown, withCheckingDetail } from "../core/format.js";
@@ -57,24 +57,11 @@ export async function loadChildConnectionBadges(config) {
   }
 }
 
-export function aliasDriver(config, alias) {
-  const driver = config.connections?.[alias?.connection]?.driver;
-  return { claude: "claude.agent-sdk", codex: "codex.app-server", acp: "cli.acp", openai: "openai" }[driver] || driver || null;
-}
-
 export function aliasChildBadge(config, preset, childBadges) {
   return childBadges.get(preset?.connection);
 }
 
-export const PROVIDER_NAMES = new Map([
-  ["claude", ["Anthropic", "Claude"]],
-  ["codex", ["OpenAI", "Codex"]],
-  ["openai_compat", ["OpenAI-compatible", ""]],
-  ["antigravity", ["Google", "Antigravity"]],
-  ["cursor", ["Cursor", "Cursor"]],
-  ["grok", ["xAI", "Grok Build"]],
-]);
-export const KNOWN_PROVIDERS = [...PROVIDER_NAMES.keys()];
+export const KNOWN_PROVIDERS = Object.keys(PROVIDER_NAME_TABLE);
 // One colour per company: the monogram tile is the only colour on a provider panel.
 export const PROVIDER_TONES = new Map([
   ["claude", "claude"], ["codex", "openai"], ["antigravity", "google"],
@@ -95,44 +82,38 @@ export function providerOf(connectionOrRoute, config) {
   const connection = config.connections?.[item.connection] || item;
   let provider = (connection.provider || item.provider
     || (item.driver ? config.catalog?.drivers?.[item.driver]?.provider || item.driver.split(".")[0] : ""))?.toLowerCase();
-  provider = ({ agy: "antigravity", "agy-cli": "antigravity", "antigravity-cli": "antigravity",
-    "grok-cli": "grok", "grok-build": "grok", "cursor-cli": "cursor", anthropic: "claude" })[provider] || provider;
+  provider = canonicalProviderId(provider);
   if (provider === "openai" && (connection.auth?.type === "subscription" || connection.kind === "subscription")) provider = "codex";
-  return PROVIDER_NAMES.has(provider) || API_PROVIDERS.has(provider) ? provider : "other";
+  return Object.hasOwn(PROVIDER_NAME_TABLE, provider) || API_PROVIDERS.has(provider) ? provider : "other";
 }
 
-function providerIdentity(id, preserveCustomLabel) {
-  const [apiCompany, apiTone] = !preserveCustomLabel && API_PROVIDERS.get(id) || [];
-  const [company, product] = PROVIDER_NAMES.get(id)
-    || [apiCompany || (!preserveCustomLabel && id === "other" ? "Other" : id), ""];
-  return { company, product, tone: PROVIDER_TONES.get(id) || apiTone || "other" };
+// Group ids ("other", API-key groups) are not providers, so they carry no vendor.
+// Only a real unknown provider id (a custom ACP provider) is labelled with the Custom vendor.
+function panelIdentity(id) {
+  const api = API_PROVIDERS.get(id);
+  if (api) return { product: api[0], vendor: "", mark: api[0], tone: api[1] };
+  if (id === "other") return { product: "Other", vendor: "", mark: "Other", tone: "other" };
+  const key = canonicalProviderId(id);
+  if (Object.hasOwn(PROVIDER_NAME_TABLE, key)) {
+    const { product, vendor } = providerName(key);
+    // The monogram takes the company letter (A, O, G, X) for company tiles; others keep their product letter.
+    const company = PROVIDER_TONES.get(key);
+    return { product, vendor, mark: company ? vendor : product, tone: company || "other" };
+  }
+  const { product } = providerName(id, { displayName: id });
+  return { product, vendor: "Custom", mark: product, tone: "other" };
 }
 
-export function providerMark(id, statusTone, statusLabel, { preserveCustomLabel = false } = {}) {
-  const { company, tone } = providerIdentity(id, preserveCustomLabel);
-  return el("span", { class: `provider-mark is-${tone}` },
-    el("span", { "aria-hidden": "true" }, (company || id).slice(0, 1).toUpperCase()),
-    statusLabel ? el("span", {
-      class: "provider-mark-status", role: "img", "aria-label": statusLabel, title: statusLabel,
-    }, dot(statusTone)) : null);
-}
-
-export function providerPanelHead(id, countLabel, {
-  toggleProps = null, chevron = null, statusTone, statusLabel, before, after,
-} = {}) {
-  const preserveCustomLabel = Boolean(toggleProps);
-  const { company, product } = providerIdentity(id, preserveCustomLabel);
-  const content = [
-    chevron,
-    providerMark(id, statusTone, statusLabel, { preserveCustomLabel }),
+export function providerPanelHead(id, countLabel) {
+  const { product, vendor, mark, tone } = panelIdentity(id);
+  const label = vendor ? `${product} (${vendor})` : product;
+  const head = el("div", { class: "family-head" },
+    el("span", { class: `provider-mark is-${tone}`, "aria-hidden": "true" }, (mark || product).slice(0, 1).toUpperCase()),
     el("span", { class: "provider-title" },
-      el("span", { class: "family-name" }, company),
-      product && product !== company ? el("span", { class: "provider-product" }, product) : null),
-    el("span", { class: "family-counts" }, countLabel),
-  ];
-  const toggle = toggleProps ? el("button", { type: "button", class: "family-toggle", ...toggleProps }, content) : null;
-  const label = product && product !== company ? `${company} ${product}` : company;
-  return { head: el("div", { class: "family-head" }, before, toggle || content, after), label, toggle };
+      el("span", { class: "family-name" }, product),
+      vendor ? el("span", { class: "provider-vendor" }, vendor) : null),
+    el("span", { class: "family-counts" }, countLabel));
+  return { head, label };
 }
 
 export function groupProviderItems(items, resolveProvider, config) {

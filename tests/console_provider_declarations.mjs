@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
+import { test } from "node:test";
 import { installFakeDom } from "./support/fake-dom.mjs";
 
 installFakeDom();
+globalThis.location = { hash: "#/providers" };
 const load = (module) => import(pathToFileURL(join(process.argv[2] || "assets/console", "js", module)));
 const { api } = await load("core/api.js");
 const { el } = await load("core/dom.js");
@@ -21,7 +23,16 @@ const byClass = (root, name) => root.children.flatMap((child) => [
 
 
 const { readFileSync } = await import("node:fs");
-const { mountDeclarationCatalog, renderDeclarationCatalog } = await load("pages/providers/declarations.js");
+const { declarationCatalogNotices, declarationRows, offeredDeclarations } = await load("pages/providers/declarations.js");
+const { openDeclarationPane } = await load("pages/providers/declaration-editor.js");
+const { confirmDiscardChanges, destroyPeek, isPeekDirty } = await load("components/peek.js");
+const { isConfirmDialogOpen } = await load("components/confirm.js");
+const openEditor = ({ row, templates, preview, onSave = () => {} } = {}) => openDeclarationPane(main, {
+  row, templates, preview, name: (item) => item.display_name, back: "#/providers", onSave,
+});
+const showOffers = (catalog, onPreview = () => {}) => main.replaceChildren(...offeredDeclarations(catalog, {
+  matches: () => true, onChange() {}, onPreview,
+}));
 const documentText = readFileSync("assets/provider-declarations/grok-build.json", "utf8");
 const preset = { id: "grok-build", display_name: "<img src=x onerror=alert(1)>", publisher: "<script>bad</script>",
   version: "1.0.89", platforms: [{ platform: "linux-x64", max_capability: "mcp", version: "1.0.89" }], document: documentText };
@@ -33,7 +44,7 @@ api.installBundledProviderDeclaration = async (id) => {
     declarations: [{ ...preset, document: documentText }] };
   return catalog;
 };
-main.append(mountDeclarationCatalog(main, catalog));
+showOffers(catalog);
 assert.ok(main.textContent.includes(preset.display_name));
 assert.ok(main.textContent.includes("linux-x64 · mcp"));
 assert.equal(main.all("img").length, 0);
@@ -42,29 +53,27 @@ assert.deepEqual(installed, ["grok-build"]);
 assert.ok(main.textContent.includes("Offered"));
 assert.equal(byClass(main, "row-title").filter((n) => n.textContent === preset.display_name).length, 1);
 assert.equal(byClass(main, "decl-item").length, 1);
-assert.equal(byClass(main, "card").length, 1);
+assert.equal(byClass(main, "card").length, 0);
 const state = byClass(main, "state-chip")[0];
 assert.equal(state.textContent, "Offered");
 assert.equal(byClass(state, "positive").length, 1);
 assert.equal(main.all("script").length, 0);
-await button("Edit").fire("click");
+const edit = main.all("a").find((link) => link.textContent === "Edit");
+assert.equal(edit.getAttribute("href"), "#/providers/custom/grok-build");
+openEditor({ row: catalog.declarations[0] });
 const editor = main.all("textarea").find((n) => n.getAttribute("aria-label") === "Declaration JSON");
 assert.equal(editor.value, documentText);
 assert.equal(byClass(main, "decl-builder")[0].hidden, false);
 assert.equal(button("Form builder").getAttribute("aria-pressed"), "true");
-assert.equal(byClass(main, "decl-builder")[0].parentNode, byClass(main, "decl-item")[0]);
+assert.equal(byClass(main, "peek-panel").length, 1);
+assert.ok(byClass(byClass(main, "peek-panel")[0], "decl-builder").length);
 await button("Form builder").fire("click");
 await button("Preview JSON").fire("click");
 assert.deepEqual(JSON.parse(editor.value).acp, JSON.parse(documentText).acp);
-main.replaceChildren(mountDeclarationCatalog(main, { bundled: [preset], declarations: [] }));
-const builder = byClass(main, "decl-builder")[0];
-assert.equal(builder.hidden, true);
-await button("+ Custom provider").fire("click");
-assert.equal(builder.hidden, false);
-assert.equal(button("+ Custom provider").getAttribute("aria-expanded"), "true");
-await button("Close").fire("click");
-assert.equal(builder.hidden, true);
-await button("+ Custom provider").fire("click");
+main.replaceChildren();
+openEditor({ templates: [preset] });
+assert.equal(main.all("h2")[0].textContent, "New custom provider");
+assert.equal(main.all("a").find((link) => link.textContent === "Cancel").getAttribute("href"), "#/providers");
 await button("JSON editor").fire("click");
 assert.equal(button("JSON editor").getAttribute("aria-pressed"), "true");
 assert.equal(button("Form builder").getAttribute("aria-pressed"), "false");
@@ -92,7 +101,20 @@ for (const node of [...main.all("input"), ...main.all("select"), ...main.all("te
   if (node.getAttribute("type") === "file") { assert.equal(node.hidden, true); continue; }
   if (node.tag === "textarea") assert.ok(hasClass(node, "input-mono") && hasClass(node, "textarea"));
 }
-for (const label of main.all("label")) assert.ok(hasClass(label.children[0], "field-label"));
+await test("declaration editor lays its fields out as property rows", async () => {
+  const builder = byClass(main, "decl-builder")[0];
+  assert.ok(byClass(builder, "prop-rows").length);
+  assert.equal(byClass(builder, "form-grid").length, 0);
+  const labels = byClass(builder, "prop-label");
+  for (const label of ["Driver", "Platform"]) assert.ok(labels.some((node) => node.textContent === label));
+  const member = labels.find((node) => node.textContent === "Archive member (tar.gz / zip)");
+  assert.equal(member.hidden, true);
+  input("format").value = "tar.gz";
+  await input("format").fire("change");
+  assert.equal(member.hidden, false);
+  input("format").value = "raw";
+  await input("format").fire("change");
+});
 assert.equal(main.all("fieldset").length, 0);
 input("id").value = "example-cli";
 input("display_name").value = "<b>Example</b>";
@@ -112,30 +134,30 @@ const uploads = [];
 api.uploadProviderDeclaration = async (bytes) => { uploads.push(bytes); return { bundled: [preset], declarations: [] }; };
 const valid = jsonEditor.value;
 jsonEditor.value = "{";
-await button("Save declaration").fire("click");
+await button("Create").fire("click");
 assert.equal(uploads.length, 0);
 assert.equal(jsonEditor.value, "{");
 assert.ok(byClass(main, "error").length);
 jsonEditor.value = valid;
 api.uploadProviderDeclaration = async () => { throw new Error("unsupported declaration login flow"); };
-await button("Save declaration").fire("click");
+await button("Create").fire("click");
 assert.ok(main.textContent.includes("unsupported declaration login flow"));
 assert.equal(jsonEditor.value, valid);
 api.uploadProviderDeclaration = async (bytes) => { uploads.push(bytes); return { bundled: [preset], declarations: [] }; };
 await button("Format JSON").fire("click");
-await button("Save declaration").fire("click");
+await button("Create").fire("click");
 assert.equal(uploads.length, 1);
 assert.deepEqual(JSON.parse(new TextDecoder().decode(uploads[0])), generated);
 const grok = { ...preset, display_name: "Grok Build", installed: true, up_to_date: true };
-const offeredGrok = renderDeclarationCatalog({ bundled: [grok], declarations: [grok] });
+const offeredGrok = declarationRows({ bundled: [grok], declarations: [grok] });
 assert.equal(byClass(offeredGrok, "row-title").filter((n) => n.textContent === "Grok Build").length, 1);
 assert.equal(byClass(offeredGrok, "state-chip")[0].textContent, "Offered");
 assert.equal(byClass(offeredGrok, "positive").length, 1);
 const removed = [];
-const standalone = renderDeclarationCatalog({ bundled: [{ ...preset, installed: true, up_to_date: false }],
+const standalone = declarationRows({ bundled: [{ ...preset, installed: true, up_to_date: false }],
   declarations: [{ ...preset }, { id: "custom", display_name: "Custom", document: documentText },
     { id: "broken", status: "invalid", reason: "<script>invalid</script>", filename: "broken.json" }] },
-  { onRemove: (id) => removed.push(id), onEdit() {}, onOffer() {} });
+  { onRemove: (id) => removed.push(id), onOffer() {} });
 assert.ok(hasClass(standalone, "candidate-list"));
 assert.equal(byClass(standalone, "decl-item").length, 3);
 assert.equal(byClass(standalone, "card").length, 0);
@@ -143,13 +165,13 @@ assert.equal(byClass(standalone, "warning").length, 1);
 assert.ok(standalone.textContent.includes("Update available"));
 assert.ok(standalone.textContent.includes("Invalid: <script>invalid</script>"));
 const invalidRow = byClass(standalone, "decl-item")[2];
-const removeButton = button("Remove", invalidRow);
+const removeButton = button("Stop offering", invalidRow);
 await removeButton.fire("click");
 assert.deepEqual(removed, [], "first click only arms the confirmation");
-await button("Confirm remove", invalidRow).fire("click");
+await button("Confirm stop offering", invalidRow).fire("click");
 assert.deepEqual(removed, ["broken.json"]);
 assert.equal(standalone.all("script").length, 0);
-assert.ok(byClass(main, "success-note").length);
+
 assert.equal(main.all("b").length, 0);
 // Preset selection must retain archive layouts and operation/ACP arguments.
 const archivePreset = (id, directory) => {
@@ -170,7 +192,8 @@ const agy = archivePreset("agy-cli", false);
 const cursor = archivePreset("cursor-cli", true);
 const multiple = { bundled: [preset, agy, cursor], declarations: [preset, cursor,
   { ...agy, id: "custom-cli", display_name: "Custom CLI" }, { id: "invalid", status: "invalid" }] };
-main.replaceChildren(mountDeclarationCatalog(main, multiple));
+showOffers(multiple);
+openEditor({ templates: multiple.bundled });
 assert.equal(byClass(main, "decl-item").length, 5);
 assert.equal(main.all("button").filter((n) => n.textContent === "Bump version").length, 4);
 const pinnedRow = byClass(main, "decl-item")[2];
@@ -180,7 +203,6 @@ for (const name of [preset.display_name, agy.display_name, cursor.display_name])
   assert.equal(byClass(main, "row-title").filter((n) => n.textContent === name).length, 1);
 const selector = byClass(main, "decl-template-select")[0];
 assert.deepEqual(selector.children.map((n) => n.value), ["grok-build", "agy-cli", "cursor-cli"]);
-await button("+ Custom provider").fire("click");
 for (const template of [cursor, agy]) {
   selector.value = template.id;
   await button("Load template").fire("click");
@@ -257,6 +279,10 @@ api.bumpProviderDeclarationVersion = (id, payload) => {
   bumps.push({ id, payload });
   return new Promise((resolve) => { resolveBump = resolve; });
 };
+showOffers(multiple, (id, preview) => {
+  assert.equal(id, cursor.id);
+  openEditor({ row: cursor, preview });
+});
 const cursorRow = byClass(main, "decl-item")[2];
 await button("Bump version", cursorRow).fire("click");
 const drawer = byClass(cursorRow, "decl-bump")[0];
@@ -287,13 +313,15 @@ assert.deepEqual(bumps[1], { id: "cursor-cli", payload: { version: "2.0.0", appl
 assert.equal(byClass(main, "decl-item").length, 1);
 assert.ok(main.textContent.includes("v2.0.0"));
 assert.ok(main.textContent.includes("Provider version updated and offered to children."));
-assert.equal(byClass(main, "decl-template-select")[0].parentNode.hidden, true);
+const offeredRow = byClass(main, "decl-item")[0];
+assert.equal(byClass(offeredRow, "state-chip")[0].textContent, "Offered");
+assert.ok(offeredRow.textContent.includes("v2.0.0"), "the offering row shows the updated version");
 
 for (const id of ["claude-cli", "codex-cli"]) {
   const doc = JSON.parse(readFileSync(`assets/provider-declarations/${id}.json`, "utf8"));
   const row = { id, display_name: doc.identity.display_name, document: JSON.stringify(doc) };
-  main.replaceChildren(mountDeclarationCatalog(main, { bundled: [], declarations: [row] }));
-  await button("Edit").fire("click");
+  main.replaceChildren();
+  openEditor({ row });
   await button("Form builder").fire("click");
   assert.ok(input("login").all("option").some((option) => option.value === "auth login --claudeai"));
   assert.ok(input("status").all("option").some((option) => option.value === "auth status --json"));
@@ -330,7 +358,8 @@ const bundled = ["claude-cli", "codex-cli", "agy-cli", "cursor-cli", "grok-build
 const grokTemplate = bundled.find((row) => row.id === "grok-build");
 const hybrid = { ...grokTemplate, artifacts: [{ url: "https://example.com/grok", sha256: "cd".repeat(32) }] };
 const pinnedOnly = { ...preset, id: "pinned-only", display_name: "Pinned only" };
-main.replaceChildren(mountDeclarationCatalog(main, { bundled: [...bundled, pinnedOnly], declarations: [hybrid] }));
+showOffers({ bundled: [...bundled, pinnedOnly], declarations: [hybrid] });
+openEditor({ templates: [...bundled, pinnedOnly] });
 assert.equal(byClass(main, "decl-details").length, 5);
 for (const row of byClass(main, "decl-item").slice(0, bundled.length)) {
   const actions = byClass(row, "candidate-actions")[0];
@@ -345,13 +374,12 @@ await button("Bump pinned version", hybridDetails).fire("click");
 assert.equal(hybridDrawer.hidden, false);
 assert.equal(main.all("button").filter((node) => node.textContent === "Bump pinned version").length, 1);
 const officialPlatformPreset = { ...preset, platforms: [{ ...preset.platforms[0], has_official: true }] };
-const officialPlatformRow = renderDeclarationCatalog({ bundled: [officialPlatformPreset], declarations: [preset] }, { onBump() {} });
+const officialPlatformRow = declarationRows({ bundled: [officialPlatformPreset], declarations: [preset] }, { onBump() {} });
 assert.equal(officialPlatformRow.all("button").some((node) => node.textContent === "Bump version"), false);
 assert.ok(button("Bump pinned version", byClass(officialPlatformRow, "decl-details")[0]));
 const templateOptions = byClass(main, "decl-template-select")[0];
 const preview = (root) => byClass(root, "mono").find((node) => node.getAttribute("aria-label") === "Installer command preview");
 const platformForm = (key) => byClass(main, "probe-box").find((row) => input("platform", row)?.value === key);
-await button("+ Custom provider").fire("click");
 for (const [index, template] of bundled.entries()) {
   const detail = byClass(main, "decl-details")[index];
   const label = template.version === "official" ? "Official" : `Official · Pinned v${template.version}`;
@@ -404,8 +432,8 @@ for (const id of ["codex-cli", "grok-build"]) {
   });
 }
 
-main.replaceChildren(mountDeclarationCatalog(main, { bundled: [], declarations: [] }));
-await button("+ Custom provider").fire("click");
+main.replaceChildren();
+openEditor();
 assert.equal(input("official_shell").value, "bash");
 assert.equal(byClass(main, "decl-pinned")[0].getAttribute("open"), null);
 input("platform").value = "windows-x64";
@@ -437,7 +465,7 @@ assert.deepEqual(officialOnly.platforms["darwin-arm64"], {
   },
 });
 assert.deepEqual(officialOnly.network.download_hosts, ["installer.example.com"]);
-await button("Save declaration").fire("click");
+await button("Create").fire("click");
 assert.equal(uploads.length, 2);
 assert.deepEqual(JSON.parse(new TextDecoder().decode(uploads.at(-1))), officialOnly);
 await button("Form builder").fire("click");
@@ -459,9 +487,51 @@ assert.deepEqual(pinnedResult.network.download_hosts, ["downloads.example.com"])
 await button("Form builder").fire("click");
 assert.equal(input("official_shell").value, "");
 assert.equal(byClass(main, "decl-pinned")[0].getAttribute("open"), "");
-const warnings = renderDeclarationCatalog({ startup_warnings: ["Entry skipped", "Auth directory advisory"] });
+const [warnings] = declarationCatalogNotices({ startup_warnings: ["Entry skipped", "Auth directory advisory"] });
 assert.equal(warnings.all("h3")[0].textContent, "Configuration warnings");
 assert.deepEqual(warnings.all("li").map((node) => node.textContent), ["Entry skipped", "Auth directory advisory"]);
 assert.match(warnings.textContent, /Review skipped entries and configuration advisories/);
+
+// The routed editor is a peek: an untouched editor leaves quietly, edits and an unsaved bump preview ask first.
+{
+  const doc = JSON.parse(readFileSync("assets/provider-declarations/claude-cli.json", "utf8"));
+  const row = { id: "claude-cli", display_name: doc.identity.display_name, document: JSON.stringify(doc) };
+  const uploaded = [];
+  api.uploadProviderDeclaration = async (bytes) => { uploaded.push(bytes); return { bundled: [], declarations: [] }; };
+  const nameInput = () => main.all("input").find((node) => node.getAttribute("name") === "display_name");
+  main.replaceChildren();
+  openEditor({ row });
+  assert.equal(isPeekDirty(), false);
+  await button("JSON editor").fire("click");
+  await button("Form builder").fire("click");
+  assert.equal(isPeekDirty(), false, "switching tabs without edits is not a change");
+
+  nameInput().value = "Edited name";
+  assert.equal(isPeekDirty(), true);
+  const pending = confirmDiscardChanges();
+  assert.equal(isConfirmDialogOpen(), true, "leaving with edits asks before discarding");
+  await button("Keep editing", document.body).fire("click");
+  assert.equal(await pending, false);
+  assert.equal(isPeekDirty(), true);
+
+  nameInput().value = doc.identity.display_name;
+  assert.equal(isPeekDirty(), false, "typing the saved value back is clean again");
+
+  nameInput().value = "Edited name";
+  await button("Save", main).fire("click");
+  assert.equal(uploaded.length, 1);
+  assert.equal(isPeekDirty(), false, "a successful save is not asked about");
+  assert.equal(await confirmDiscardChanges(), true);
+  assert.equal(isConfirmDialogOpen(), false);
+
+  main.replaceChildren();
+  openEditor({ row, preview: JSON.stringify({ ...doc, identity: { ...doc.identity, display_name: "Preview" } }) });
+  assert.equal(isPeekDirty(), true, "a fetched bump preview counts as unsaved");
+  destroyPeek();
+  main.replaceChildren();
+  openEditor({ row });
+  assert.equal(isPeekDirty(), false);
+  destroyPeek();
+}
 
 console.log("Console provider declarations tests passed");

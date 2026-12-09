@@ -80,6 +80,14 @@ pub async fn login_css() -> Response {
     }
 }
 
+/// ログイン画面のファビコン。認証前に読まれるため、版付き URL の外で配る。
+pub async fn login_favicon() -> Response {
+    match ConsoleAssets::get("brand/kotoyose.svg") {
+        Some(file) => asset_response(&file.data, "image/svg+xml"),
+        None => json_error(StatusCode::NOT_FOUND, "asset not found"),
+    }
+}
+
 /// `console.css` の `@import url("...");` 行を参照先の本文で置き換えた 1 ファイル。
 ///
 /// ログイン画面は認証前に読まれ、`css/` 配下の個別ファイルは認証付きの版付き URL でしか配信しないため、

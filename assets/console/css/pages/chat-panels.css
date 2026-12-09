@@ -376,3 +376,147 @@
     opacity: 1;
   }
 }
+
+/* Right-hand background agents panel and header toggle button. */
+.chat-agents-toggle {
+  gap: 6px;
+}
+.chat-agents-toggle[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.chat-agents-toggle.is-attention {
+  border-color: color-mix(in srgb, var(--warning) 55%, transparent);
+  background: color-mix(in srgb, var(--warning) 12%, var(--raised));
+  color: var(--warning);
+}
+.chat-agents-count {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--page);
+  border: 1px solid var(--hairline);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-2);
+}
+.chat-agents-count[hidden] {
+  display: none;
+}
+.chat-agents-toggle.is-attention .chat-agents-count {
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+  color: var(--warning);
+}
+.chat-agents-head {
+  flex: none;
+  align-items: center;
+}
+.chat-agents-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chat-agents-empty {
+  margin: 8px 0;
+  text-align: center;
+}
+.chat-agents-wake-notice {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.chat-agents-wake-notice.is-error {
+  border-color: color-mix(in srgb, var(--negative) 45%, transparent);
+  background: color-mix(in srgb, var(--negative) 10%, transparent);
+  color: var(--negative);
+}
+.chat-agents-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chat-agent-row {
+  border: 1px solid var(--hairline-soft);
+  border-radius: 10px;
+  background: var(--page);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.chat-agent-row.is-approval {
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+}
+.chat-agent-row.is-failed {
+  border-color: color-mix(in srgb, var(--negative) 45%, transparent);
+}
+.chat-agent-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.chat-agent-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-agent-elapsed {
+  flex: none;
+}
+.chat-agent-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.chat-agent-open,
+.chat-agent-stop {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+.chat-agent-tool {
+  overflow-wrap: anywhere;
+}
+.chat-agent-error {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* Inline agent-notification and wake-status dividers in the Chat timeline. */
+.chat-notice-divider .chat-handoff-label {
+  color: var(--text-3);
+}
+.chat-notice-glyph {
+  color: var(--accent);
+  font-weight: 500;
+}
+.chat-notice-divider.is-paused .chat-handoff-label,
+.chat-notice-divider.is-paused .chat-notice-glyph {
+  color: var(--warning);
+}
+.chat-notice-divider.is-error .chat-handoff-label,
+.chat-notice-divider.is-error .chat-notice-glyph {
+  color: var(--negative);
+}

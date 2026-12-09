@@ -12,12 +12,30 @@
   --text-2: #a3a9b8;
   --text-3: #8b94a8; /* 5.5:1 on --raised */
   --accent: #3fb9a6;
+  /* The mark (components/brand-mark.js): the K, the mirrored K and the dot. */
+  --brand-k: #1fe5c4;
+  --brand-mirrored: #f5f7fa;
+  --brand-dot: #a97bff;
   --accent-ink: #07080d;
   --positive: #4cc38a;
   --warning: #e5a54b;
   --negative: #e5484d;
   --font-ui: "Noto Sans JP", system-ui, sans-serif;
   --font-mono: "Geist Mono", ui-monospace, monospace;
+  --tag-1-bg: rgba(63,185,166,0.16);
+  --tag-1-fg: #6fd3c3;
+  --tag-2-bg: rgba(167,139,250,0.16);
+  --tag-2-fg: #c4b5fd;
+  --tag-3-bg: rgba(96,165,250,0.16);
+  --tag-3-fg: #93c5fd;
+  --tag-4-bg: rgba(217,119,87,0.16);
+  --tag-4-fg: #e39b82;
+  --tag-5-bg: rgba(229,165,75,0.16);
+  --tag-5-fg: #f0c27f;
+  --tag-6-bg: rgba(226,232,240,0.12);
+  --tag-6-fg: #e2e8f0;
+  --tag-none-bg: rgba(163,169,184,0.14);
+  --tag-none-fg: #a3a9b8;
   --family-claude-bg: rgba(217, 119, 87, 0.16);
   --family-claude-fg: #e39b82;
   --family-openai-bg: rgba(63, 185, 166, 0.16);

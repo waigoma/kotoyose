@@ -1,17 +1,22 @@
 use super::{
-    chat_candidates::{Selection, preflight},
+    chat_candidates::{Selection, preflight, preflight_deadline},
     chat_context::{ExecutionContext, extract_prompt_text, fallback_conversation},
     chat_guard::guarded_cancellable_stream,
     chat_headers::{Delivery, EventFrames},
     chat_prepare::{PreparedCandidate, policy_for_place, prepare_candidate},
     chat_selection::Composition,
     chat_start::start_candidate,
+    chat_turn::{StartFailure, TurnOrigin},
     chat_window::fill_context_window,
     rewind::Strategy,
     transcript::{RecordedRoute, record_stream},
     turns::{Admission, Launched, Selected},
 };
-use crate::{delegation::Grant, error::AppError, state::AppState};
+use crate::{
+    delegation::{Grant, prepend_notices, render_notices},
+    error::AppError,
+    state::AppState,
+};
 use axum::{http::StatusCode, response::Response};
 use futures_util::StreamExt;
 use kotoyose_domain::{
@@ -69,18 +74,6 @@ impl From<AppError> for CandidateFailure {
     }
 }
 
-/// デタッチ開始の失敗。busy は HTTP では 409 の本文付き応答になる。
-pub(super) enum StartFailure {
-    Busy,
-    Http(AppError),
-}
-
-impl From<AppError> for StartFailure {
-    fn from(error: AppError) -> Self {
-        Self::Http(error)
-    }
-}
-
 fn check_effort(execution: &ExecutionContext) -> Result<(), AppError> {
     if execution.policy.is_none()
         && super::chat_settings::invalid_effort(execution.body.reasoning_effort.as_deref())
@@ -115,13 +108,28 @@ impl Candidates {
 /// 接続から切り離して実行する turn を開始する。`start_turn` と HTTP の detached が共有する。
 pub(super) async fn start_detached(
     mut execution: ExecutionContext,
+    lease: Option<crate::turns::ConversationLease>,
 ) -> Result<Launched, StartFailure> {
+    let _work = match execution.origin {
+        super::chat_turn::TurnOrigin::Delegated(_)
+        | super::chat_turn::TurnOrigin::DelegatedWorktree { .. } => None,
+        _ => Some(
+            execution
+                .state
+                .work
+                .enter()
+                .map_err(crate::work_gauge::Draining::http)?,
+        ),
+    };
     check_effort(&execution)?;
     let candidates = Candidates::new(&mut execution);
-    admit(execution, candidates).await
+    admit(execution, candidates, lease).await
 }
 
-pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, AppError> {
+pub(super) async fn run(
+    mut execution: ExecutionContext,
+    work: crate::work_gauge::WorkGuard,
+) -> Result<Response, AppError> {
     check_effort(&execution)?;
     let events = EventFrames::from_headers(&execution.headers);
     let mut candidates = Candidates::new(&mut execution);
@@ -167,6 +175,13 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
                 Some(Arc::new(std::sync::OnceLock::from(route))),
                 None,
             );
+            let stream = Box::pin(async_stream::stream! {
+                let _work = work;
+                let mut stream = stream;
+                while let Some(event) = stream.next().await {
+                    yield event;
+                }
+            });
             let mut response =
                 super::chat_response::attached(&execution.body, &id, &model, events, stream)
                     .await?;
@@ -181,28 +196,72 @@ pub(super) async fn run(mut execution: ExecutionContext) -> Result<Response, App
             );
             Ok(response)
         }
-        Delivery::Detached => match admit(execution, candidates).await {
+        Delivery::Detached => match admit(execution, candidates, None).await {
             Ok(launched) => Ok(launched.into_response(events)),
             Err(StartFailure::Busy) => Ok(super::turns::busy()),
+            Err(StartFailure::NothingToDeliver) => unreachable!("HTTP chat starts direct turns"),
             Err(StartFailure::Http(error)) => Err(error),
         },
     }
 }
 
+/// 管理者の親の送信が起動前に失敗したら、予約の解放後に起床対象を確かめ直す。
+/// 予約の保持中に終わった子の起床は `Busy` で見送られているため。
 async fn admit(
     execution: ExecutionContext,
+    candidates: Candidates,
+    lease: Option<crate::turns::ConversationLease>,
+) -> Result<Launched, StartFailure> {
+    let recheck = (execution.owner == crate::ADMIN_OWNER
+        && !execution.origin.is_child()
+        && !matches!(execution.origin, TurnOrigin::Wake { .. }))
+    .then(|| (execution.state.clone(), execution.conversation()));
+    let result = admit_reserving(execution, candidates, lease).await;
+    if let (Err(failure), Some((state, key))) = (&result, recheck)
+        && !matches!(failure, StartFailure::Busy)
+    {
+        state.delegation.try_wake(&state, crate::ADMIN_OWNER, &key);
+    }
+    result
+}
+
+async fn admit_reserving(
+    mut execution: ExecutionContext,
     mut candidates: Candidates,
+    lease: Option<crate::turns::ConversationLease>,
 ) -> Result<Launched, StartFailure> {
     let first = candidates.next(&execution).await?;
     // 先頭の候補が cooldown で外れても、会話キーは設定上の先頭候補のものに保つ。
     let conversation = execution.conversation();
-    let Ok(lease) = execution
-        .state
-        .turns
-        .reserve(&execution.owner, &conversation)
-    else {
-        return Err(StartFailure::Busy);
+    let lease = match lease {
+        Some(lease) => lease,
+        None => execution
+            .state
+            .turns
+            .reserve(&execution.owner, &conversation)
+            .map_err(|_| StartFailure::Busy)?,
     };
+    let state = execution.state.clone();
+    let is_parent = execution.owner == crate::ADMIN_OWNER && !execution.origin.is_child();
+    let is_wake = matches!(execution.origin, TurnOrigin::Wake { .. });
+    // 起動失敗時は通知を復元してから会話の予約を解放する。
+    let settlement_lease = is_parent.then(|| lease.clone());
+    let taken = is_parent.then(|| {
+        if is_wake {
+            state
+                .delegation
+                .take_wake_notices(&execution.owner, &conversation)
+        } else {
+            state
+                .delegation
+                .take_notices(&execution.owner, &conversation)
+        }
+    });
+    let notices = taken.as_ref().map_or(&[][..], |taken| taken.notices());
+    if is_wake && notices.is_empty() {
+        return Err(StartFailure::NothingToDeliver);
+    }
+    prepend_notices(&mut execution.body.messages, &render_notices(notices));
     let session = execution.session(&conversation, first.as_ref()).await?;
     let session_event = session.event();
     let pending = if let Some(candidate) = first {
@@ -232,22 +291,35 @@ async fn admit(
         None
     };
     let alias = (candidates.selection == Selection::Alias).then(|| execution.body.model.clone());
-    let record = execution.record(
+    let mut record = execution.record(
         &execution.body.model,
         alias.as_deref(),
         conversation.clone(),
         session_event,
     );
-    super::chat_settings::save_console_settings(
-        &execution.state,
-        execution.policy.as_ref(),
-        &execution.config,
-        &record,
-        &execution.body,
-        &execution.composition,
-    )
-    .await?;
-    candidates.fixed_conversation = Some(conversation);
+    if !notices.is_empty() {
+        record.metadata[kotoyose_storage::meta::NOTICES] = json!(notices.iter().map(|notice| {
+            json!({"task_id": notice.task_id, "agent": notice.label, "status": notice.status})
+        }).collect::<Vec<_>>());
+    }
+    if !is_wake {
+        super::chat_settings::save_console_settings(
+            &state,
+            execution.policy.as_ref(),
+            &execution.config,
+            &record,
+            &execution.body,
+            &execution.composition,
+        )
+        .await?;
+    }
+    candidates.fixed_conversation = Some(conversation.clone());
+    let owner = execution.owner.clone();
+    let parent_settings = is_parent.then(|| execution.turn_settings());
+    let chain = match execution.origin {
+        TurnOrigin::Wake { chain } => chain,
+        _ => 0,
+    };
     let admission = Admission {
         record,
         context,
@@ -257,8 +329,13 @@ async fn admit(
         origin_child: execution.origin.is_child(),
         grants: execution.grants.clone(),
     };
-    super::turns::launch(
-        execution.state.clone(),
+    let previous_parent = parent_settings.map(|settings| {
+        state
+            .delegation
+            .parent_started(&owner, &conversation, settings, chain)
+    });
+    let launched = super::turns::launch(
+        state.clone(),
         admission,
         move |interaction_id, cancel| async move {
             candidates.admitted_interaction = Some(interaction_id);
@@ -275,8 +352,39 @@ async fn admit(
             })
         },
     )
-    .await
-    .map_err(StartFailure::from)
+    .await;
+    let launched = match launched {
+        Ok(launched) => launched,
+        Err(error) => {
+            if let Some(previous) = previous_parent {
+                state
+                    .delegation
+                    .restore_parent(&owner, &conversation, previous);
+            }
+            drop(taken);
+            return Err(error.into());
+        }
+    };
+    if let Some(taken) = taken {
+        if !is_wake {
+            state.delegation.clear_hold(&owner, &conversation);
+        }
+        let turn = launched.turn.clone();
+        state
+            .delegation
+            .project_approvals(&owner, &conversation, &turn, &state.approvals);
+        let taken = taken.commit();
+        // 通知が無ければ、終了イベントの公開時に通常どおり予約を解放する。
+        let settlement_lease = settlement_lease.filter(|_| !taken.is_empty());
+        let state = state.clone();
+        tokio::spawn(async move {
+            state
+                .delegation
+                .settle(&state, &owner, &conversation, turn, taken, settlement_lease)
+                .await;
+        });
+    }
+    Ok(launched)
 }
 
 struct Pending {
@@ -559,10 +667,9 @@ impl Candidate {
                     tracing::warn!(%message, "native rewind start failed; carrying kept turns");
                     return Ok(Attempt::Carry);
                 }
-                let status = if matches!(error, RuntimeError::ChildUnavailable(_)) {
-                    StatusCode::SERVICE_UNAVAILABLE
-                } else {
-                    StatusCode::BAD_GATEWAY
+                let status = match error {
+                    RuntimeError::ChildUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+                    _ => StatusCode::BAD_GATEWAY,
                 };
                 let failure = CandidateFailure {
                     http: AppError::new(status, &message),
@@ -587,7 +694,8 @@ impl Candidate {
                 return Err(failure);
             }
         };
-        let (buffered, first) = preflight(&mut stream, timeout, selection).await?;
+        let (buffered, first) =
+            preflight(&mut stream, preflight_deadline(timeout), selection).await?;
         if native_rewind
             && buffered
                 .iter()
@@ -698,7 +806,21 @@ impl ExecutionContext {
         }
     }
 
-    /// 会話本文に加え、委譲された子 turn は親の情報を残す。
+    fn turn_settings(&self) -> crate::delegation::TurnSettings {
+        crate::delegation::TurnSettings {
+            model: self.body.model.clone(),
+            selection: self
+                .body
+                .selection
+                .as_ref()
+                .map(|selection| json!(selection)),
+            reasoning_effort: self.body.reasoning_effort.clone(),
+            cwd: self.body.cwd.clone(),
+            approvals: super::chat_headers::flag(&self.headers, "x-kotoyose-approvals"),
+        }
+    }
+
+    /// 親は再起床用の設定を、子は委譲元の情報を残す。
     fn record_metadata(&self) -> serde_json::Value {
         let mut metadata = json!({"messages": &self.body.messages});
         if let Some(origin) = self.origin.metadata() {
@@ -706,6 +828,9 @@ impl ExecutionContext {
                 .as_object_mut()
                 .expect("object")
                 .extend(origin.as_object().expect("object").clone());
+        }
+        if !self.origin.is_child() {
+            metadata[kotoyose_storage::meta::TURN_SETTINGS] = json!(self.turn_settings());
         }
         metadata
     }

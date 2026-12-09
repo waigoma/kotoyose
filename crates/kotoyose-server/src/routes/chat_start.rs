@@ -49,9 +49,7 @@ pub(super) async fn start_candidate(
                 };
                 preset["agent"] = json!({"place": "host", "surface": surface});
             }
-            if let Some(timeout) = alias.timeout_seconds {
-                preset["timeout_seconds"] = json!(timeout);
-            }
+            preset["timeout_seconds"] = json!(req.timeout_seconds);
             if let Some(effort) = &req.reasoning_effort {
                 preset["effort"] = json!(effort);
             }

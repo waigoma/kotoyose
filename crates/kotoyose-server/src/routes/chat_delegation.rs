@@ -221,6 +221,9 @@ mod tests {
         use Delivery::*;
         use OrchestratorSite::*;
         let delegated = TurnOrigin::Delegated(crate::routes::chat_turn::DelegatedFrom {
+            task_id: "task".into(),
+            mode: "async",
+            scope: "grant",
             parent_conversation_key: "p".into(),
             parent_turn_id: "t".into(),
             parent_alias: "boss".into(),
@@ -270,6 +273,8 @@ mod tests {
                 context_breakdown: None,
                 requested_pool: None,
                 origin_child: false,
+                turn_origin: None,
+                wake_notices: None,
             },
             lease,
             |_, _| {
@@ -300,6 +305,9 @@ mod tests {
             .expect("revoked once the parent turn ended");
         }
         let child = TurnOrigin::Delegated(crate::routes::chat_turn::DelegatedFrom {
+            task_id: "task".into(),
+            mode: "async",
+            scope: "grant",
             parent_conversation_key: "p".into(),
             parent_turn_id: "t".into(),
             parent_alias: "boss".into(),

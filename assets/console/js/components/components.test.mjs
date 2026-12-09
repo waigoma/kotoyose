@@ -318,3 +318,90 @@ test("list editor can keep empty entries and configure required fields and the r
   await editor.node.all("button").find((button) => button.textContent === "Delete").fire("click");
   assert.deepEqual(editor.read(), ["--flag"]);
 });
+
+test("openPeek with mount renders inline and moves on reuse", (t) => {
+  t.after(destroyPeek);
+  const a = document.createElement("div");
+  const b = document.createElement("div");
+  const html = document.createElement("html");
+  const focused = document.createElement("button");
+  const previousFocus = document.activeElement;
+  document.documentElement = html;
+  focused.focus();
+  t.after(() => {
+    delete document.documentElement;
+    document.activeElement = previousFocus;
+  });
+  openPeek({ title: "First", body: "x", mount: a });
+  const [panel] = a.all("aside");
+  assert.equal(panel.getAttribute("role"), "region");
+  assert.equal(panel.getAttribute("aria-labelledby"), "peek-dialog-title");
+  assert.equal(panel.getAttribute("aria-modal"), null);
+  assert.equal(panel.all("button").length, 0);
+  assert.equal(byClass(panel, "peek-resize").length, 0);
+  assert.equal(document.activeElement, focused);
+  assert.equal(document.documentElement.classList.contains("peek-scroll-lock"), false);
+
+  openPeek({ title: "Second", body: "y", mount: b });
+  assert.deepEqual(b.all("aside"), [panel]);
+  assert.equal(a.all("aside").length, 0);
+  assert.equal(isPeekOpen(), true);
+  for (const container of [b, document.body]) {
+    assert.equal(byClass(container, "peek-backdrop").length, 0);
+  }
+});
+
+test("inline peek ignores Escape", async (t) => {
+  t.after(destroyPeek);
+  openPeek({ title: "Edit", body: "x", mount: document.createElement("div") });
+  await document.fire("keydown", { key: "Escape", preventDefault() {}, stopPropagation() {} });
+  assert.equal(isPeekOpen(), true);
+});
+
+test("inline and overlay peeks do not reuse each other", (t) => {
+  t.after(destroyPeek);
+  const a = document.createElement("div");
+  openPeek({ title: "Inline", body: "x", mount: a });
+  openPeek({ title: "Overlay", body: "y" });
+  assert.equal(a.all("aside").length, 0);
+  assert.equal(byClass(document.body, "peek-backdrop").length, 1);
+
+  openPeek({ title: "Inline again", body: "z", mount: a });
+  assert.equal(byClass(document.body, "peek-backdrop").length, 0);
+  assert.equal(a.all("aside").length, 1);
+  assert.equal(closePeek(), true);
+  assert.equal(isPeekOpen(), false);
+  assert.equal(a.all("aside").length, 0);
+});
+
+test("an overlay peek with its head hidden keeps a visible Close panel button", async (t) => {
+  t.after(destroyPeek);
+  globalThis.requestAnimationFrame = (callback) => callback();
+  openPeek({ title: "Edit", body: "x", hideHead: true });
+  const close = document.body.all("button").find((node) => node.attributes["aria-label"] === "Close panel");
+  assert.ok(close, "the Close panel button exists");
+  assert.equal(close.parent.hidden, false, "its bar is shown");
+  assert.equal(close.parent.className, "peek-close-bar");
+  assert.equal(close.parent.parent.all("header")[0].hidden, true, "the title row stays hidden");
+  await close.fire("click");
+  await flush();
+  assert.equal(isPeekOpen(), false);
+});
+
+test("hideHead hides the title row", (t) => {
+  t.after(destroyPeek);
+  const mount = document.createElement("div");
+  openPeek({ title: "Edit", body: "x", mount, hideHead: true });
+  const [panel] = mount.all("aside");
+  const [head] = panel.all("header");
+  assert.equal(head.hidden, true);
+  assert.equal(panel.getAttribute("aria-label"), "Edit");
+  assert.equal(panel.getAttribute("aria-labelledby"), null);
+
+  openPeek({ title: "Rename", body: "x", mount, hideHead: true });
+  assert.equal(panel.getAttribute("aria-label"), "Rename");
+  openPeek({ title: "Rename", body: "x", mount });
+  assert.equal(head.hidden, false);
+  assert.equal(panel.getAttribute("aria-label"), null);
+  assert.equal(panel.getAttribute("aria-labelledby"), "peek-dialog-title");
+});

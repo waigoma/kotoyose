@@ -104,10 +104,17 @@ v2.2 の Chat と委譲を本番で使いながら、引っかかった所を直
 
 ## v2.4
 
-- [ ] 委譲の非同期実行を親のターンから切り離す。いまは `start_agent` で頼んだ子が、親のターンが終わると取り消され、次のターンで `agent_status` が `Unknown task` を返す (オーナーの本番確認、2026-12-07)。子を会話単位で動かし続け、終わったら親のターンを自動で起こす。決めること: 子を生かす範囲と上限 (同時数・最長時間)、自動で起こすターンの利用枠とオン・オフ、ユーザーの送信中に終わった場合の順番待ち、親が待機中の子の承認、Host 再起動時の扱い、チャット画面での裏の子の表示。あわせて、`start_agent` の説明に寿命を書き、`agent_status` に待つ引数を足し、取り消し済みの task には理由を返す。
-- [ ] Child のローカル UI を見直す。見づらく扱いづらいため、画面の構成から考え直す (オーナーの本番確認、2026-12-07)。気づいた点: ログイン状態の表示に英語と日本語が混ざる。状態を確かめるコマンドがない CLI が失敗のように見える。ログインの期限切れ (ターンの認証失敗) の記録がメモリだけなので、Child を再起動すると「Logged in」に戻る。
-- [ ] Windows の Child の画面から、未ログインの状態で Antigravity にログインできるかを実機で確かめる (ConPTY で認証 URL を取る部分は実装済み。ログイン済みの環境でだけ確認した)。
-- [ ] 短い返事の tok/s: 出力が 1 回で届くと生成時間が 0.5 秒未満になり、tok/s を出さない。ターン全体の時間で割る値を別に出すかを決める。
+2.4.0 として 2026-12-09 に main へマージした。
+
+- [x] 委譲の非同期実行を親のターンから切り離した。`start_agent` の子は会話単位で動き続け、終わると親のターンを自動で起こす。同時数・最長時間・自動起床の回数に上限があり、Host 再起動後も記録から復元する。`agent_status` に `wait_seconds` を足し、取り消し済みの task には理由を返す。 設計: [2026-12-07-delegation-detach-design.md](superpowers/specs/2026-12-07-delegation-detach-design.md)。
+- [x] Child のローカル UI を見直した。画面を Overview / Providers / Settings に作り直し、要対応のカード、Provider の一覧と詳細、節分けした Settings、左下の Child メニューを置いた。画面を再読み込みしてもセッションを保つ。
+- [x] Host の更新画面を作った。Settings › Updates で GitHub Releases を確認し、取得、sha256 の検証、差し替え、systemd 下での自動再起動までを行う (Linux x64 のみ)。
+- [x] Host の Console の設定画面を見直した。Aliases・Toolsets・MCPs などを 2 ペインにし、左メニューを整理して Host 名のメニューから Settings (General / Updates / Endpoint / Secrets / Limits) を開くようにした。
+- [x] grok の使用枠: 週の使用量が 0 でも、期間があれば 0% として表示する。
+- [x] Secrets の「Server settings」(Anthropic auth token / base URL) を削除した。
+- [x] 設定画面の統一と仕上げ: フォルダー選択を Host と Child で共通のダイアログにし、Child の MCP servers を Host と同じ画面にした。Alias のモデル選択を provider 見出し付きの 1 つの一覧に統一し、Models の Preferred connections・effort・Cost、Places の呼び名 (Starts in / Workspaces)、メニューやスクロールの不具合を直した。設計と計画: [2026-12-09-console-ui-unify-design.md](superpowers/specs/2026-12-09-console-ui-unify-design.md)、[2026-12-09-console-ui-unify.md](superpowers/plans/2026-12-09-console-ui-unify.md)。
+- 実装計画: [2026-12-07-delegation-detach.md](superpowers/plans/2026-12-07-delegation-detach.md) (委譲の切り離し、grok の使用枠、Server settings の削除)。
+- シェル・更新・Child UI の設計と計画: [2026-12-08-shell-updates-child-ui-design.md](superpowers/specs/2026-12-08-shell-updates-child-ui-design.md)、[2026-12-08-shell-updates-child-ui.md](superpowers/plans/2026-12-08-shell-updates-child-ui.md)。
 
 ### v2.4 以降の候補
 
@@ -117,6 +124,13 @@ v2.2 の Chat と委譲を本番で使いながら、引っかかった所を直
 - [ ] `openai` driver に道具と自前のループを持たせる。
 - [ ] ファイルの巻き戻し (Git または Claude のチェックポイント)。
 - [ ] ACP のネイティブ分岐 (ターン位置の cursor に対応するエージェント)。
+- [ ] MCP のツールを 1 つずつ止める (使う場面は少ない見込み)。方針は B: すべての MCP を Kotoyose の中継 (`mcp-bridge` を広げる) に通し、止めたツールを `tools/list` から消して `tools/call` も断る。CLI ごとの設定 (Claude `disallowedTools`、Codex `disabled_tools`、Gemini `excludeTools`) は ACP の CLI で置き場がなく、承認で断る方法は一覧に残るので採らない。着手前に中継の遅延、stdio 型、isolated、Child 上の MCP を確かめる。
+
+### v2.5 候補
+
+- [ ] (v2.4 から持ち越し) Windows の Child の画面から、未ログインの状態で Antigravity にログインできるかを実機で確かめる (ConPTY で認証 URL を取る部分は実装済み。ログイン済みの環境でだけ確認した)。
+- [ ] (v2.4 から持ち越し) 短い返事の tok/s: 出力が 1 回で届くと生成時間が 0.5 秒未満になり、tok/s を出さない。ターン全体の時間で割る値を別に出すかを決める。
+- [ ] API キー周りの改修: 無料・互換エンドポイントのプリセット、接続ごとの複数キーの切り替え、無料枠の残量表示。公式クライアントを装う中継は ADR-0002 により入れない。
 
 ## リリース後の確認対象
 

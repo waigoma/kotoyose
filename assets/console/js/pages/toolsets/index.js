@@ -1,102 +1,174 @@
-// Toolsets: the prompts, MCP servers, skills and delegates a compose alias brings, and the approval preset it starts
-// from. The preset choices come from the catalog; the skills modes are shared with the alias form.
+// Toolsets: edit the resources, approval and delegation limits a compose alias brings.
 
 import { modelChoices } from "../../components/model-label.js";
 import { api } from "../../core/api.js";
+import { SKILLS_MODES, SKILLS_MODE_SHORT_LABELS } from "../../core/skills-modes.js";
 import { el } from "../../core/dom.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
-import { checkbox, checkGroup, checkRow, field, fieldGroup, formSection, orderedCheckGroup, selectInput, textInput } from "../../components/form.js";
-import { loadTagsByName, tagsField } from "../../components/tags-field.js";
-import { SKILLS_MODES, SKILLS_MODE_LABELS } from "../../core/skills-modes.js";
-import { usedBySection } from "../../components/used-by.js";
+import { segmentedControl, textInput } from "../../components/form.js";
+import { descriptionField, itemList, propertyRows } from "../../components/settings-parts.js";
+import { loadTags, tagChips } from "../../components/tags-field.js";
+import { APPROVAL_NAMES } from "../chat/selection/selection-model.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
 import { TEAM_COMPONENTS, composeUsers, presetChoices, toolsetBody } from "../library-components/component-model.js";
 
+const REFERENCES = [
+  { key: "prompts", kind: "prompt", title: "Prompts", unit: "prompt", ordered: true, note: "joined in this order" },
+  { key: "skills", kind: "skill", title: "Skills", unit: "skill" },
+  { key: "mcps", kind: "mcp", title: "MCP servers", unit: "MCP server" },
+  { key: "delegates", kind: "alias", title: "Hands work to", unit: "alias", units: "aliases" },
+];
+const SKILLS_LABEL = "Skills reach it as";
+const SKILLS_CHOICES = SKILLS_MODES.map((value) => ({ value, label: SKILLS_MODE_SHORT_LABELS[value] }));
+const TEAM_LISTS = {
+  models: { title: "Models", unit: "model" },
+  toolsets: { title: "Toolsets", unit: "toolset" },
+  places: { title: "Places", unit: "place" },
+};
+
+/** Link to a named toolset editor. */
 export const toolsetHash = (name) => entityHash("toolsets", name);
 
-function hint(text) {
-  return el("span", { class: "hint" }, text);
+function segmentedField(label, options, initial) {
+  let value = initial;
+  const node = segmentedControl({ label, options, value, size: "sm", onChange: (next) => {
+    value = next;
+    node.dispatchEvent(new Event("change", { bubbles: true }));
+  } });
+  return { node, read: () => value };
 }
 
-function teamEditor(team, catalog) {
-  const enabled = checkbox(Boolean(team));
-  const components = TEAM_COMPONENTS.map(([key, label]) => ({
-    key, label,
-    ...checkGroup({ options: key === "models" ? modelChoices(catalog) : (catalog?.[key] || []).map(({ name }) => name), value: team?.[key], names: true }),
-  }));
-  const maxApproval = selectInput(team?.max_approval ?? "", presetChoices(catalog), { "aria-label": "Maximum approval preset" });
-  const fields = el("div", { hidden: !enabled.checked },
-    ...components.map(({ label, node }) => fieldGroup(label, node)),
-    field("Maximum approval preset", maxApproval));
-  enabled.addEventListener("change", () => { fields.hidden = !enabled.checked; });
+function approvalField(label, options, value) {
+  const choices = options.some((option) => option.value === value)
+    ? options
+    : [...options, { value, label: value }];
+  return segmentedField(label, choices, value);
+}
+
+function teamEditor(team, catalog, tags, approvals) {
+  const label = "Let it set up new children";
+  let enabled = Boolean(team);
+  const components = TEAM_COMPONENTS.map(([key]) => {
+    const { title, unit } = TEAM_LISTS[key];
+    const options = key === "models"
+      ? modelChoices(catalog)
+      : (catalog?.[key] || []).map(({ name, description }) => ({
+        value: name, label: name, description, tag: tags?.[unit]?.[name]?.[0],
+      }));
+    // Team checkboxes used to serialize in catalog order, with stale entries last.
+    const order = [...new Set([...options.map(({ value }) => value), ...(team?.[key] || [])])];
+    const selected = new Set(team?.[key] || []);
+    const list = itemList({ title, unit, items: order.filter((name) => selected.has(name)), options });
+    return { key, node: list.node, read: () => {
+      const picked = new Set(list.read());
+      return order.filter((name) => picked.has(name));
+    } };
+  });
+  const maxApproval = approvalField("Approval up to", approvals, team?.max_approval ?? "");
+  const fields = el("div", { class: "toolset-team stack", hidden: !enabled },
+    el("p", { class: "hint" }, "A child it sets up may use only these."),
+    components.map(({ node }) => node),
+    propertyRows([{ label: "Approval up to", control: maxApproval.node }]));
+  const toggle = el("button", {
+    type: "button", class: "switch", role: "switch", "aria-label": label, "aria-checked": String(enabled),
+    onclick: () => {
+      enabled = !enabled;
+      toggle.setAttribute("aria-checked", String(enabled));
+      fields.hidden = !enabled;
+      toggle.dispatchEvent(new Event("change", { bubbles: true }));
+    },
+  });
   return {
-    node: fieldGroup("Team frame", el("div", { class: "stack" },
-      checkRow(enabled, "Allow delegation by composition"), fields)),
+    row: { label, control: toggle },
+    fields,
     read: () => ({
-      enabled: enabled.checked,
+      enabled,
       ...Object.fromEntries(components.map(({ key, read }) => [key, read()])),
-      max_approval: maxApproval.value,
+      max_approval: maxApproval.read(),
     }),
   };
 }
 
+function backgroundEditor(background) {
+  const autoWake = textInput(background?.auto_wake ?? "", {
+    type: "number", min: 0, max: 200, step: 1, placeholder: "30", "aria-label": "Auto-wake turns",
+  });
+  const timeoutMinutes = textInput(background?.timeout_minutes ?? "", {
+    type: "number", min: 1, max: 1440, step: 1, placeholder: "60", "aria-label": "Child timeout (minutes)",
+  });
+  return {
+    rows: [
+      { label: "Auto-resume when a child finishes", control: el("div", { class: "toolset-number" },
+        "up to", autoWake, "times in a row ", el("span", { class: "hint" }, "(0 = off)")) },
+      { label: "Children stop after", control: el("div", { class: "toolset-number" }, timeoutMinutes, "min") },
+    ],
+    read: () => ({ auto_wake: autoWake.value, timeout_minutes: timeoutMinutes.value }),
+  };
+}
+
+function usedBy(aliases) {
+  if (!aliases.length) return null;
+  return el("p", { class: "small muted" }, "Used by ",
+    aliases.flatMap((alias, index) => [index ? ", " : null, el("a", { href: entityHash("aliases", alias) }, alias)]));
+}
+
+/** Render the toolset list and selected editor. */
 export async function renderToolsets(main, context) {
   const { config, refresh } = context;
-  const { catalog, error } = await loadCatalog();
-  const tags = await loadTagsByName("toolset");
+  const [{ catalog, error }, { tags, error: tagsError }] = await Promise.all([loadCatalog(), loadTags()]);
   if (!main.isConnected) return;
-  const names = (key) => Object.keys(config[key] || {});
+  const toolsetTags = tags?.toolset;
+  const [defaultApproval, ...presets] = presetChoices(catalog);
+  const approvals = [
+    { ...defaultApproval, label: "Default", title: defaultApproval.label },
+    ...presets.map((option) => ({ ...option, label: APPROVAL_NAMES[option.value] ?? option.label, title: option.label })),
+  ];
   await entityPage(main, context, {
     route: "toolsets",
     title: "Toolsets",
-    subtitle: "What a compose alias brings with it: prompts, MCP servers, skills, delegates and the default approval preset.",
     newLabel: "New toolset",
     singular: "toolset",
     items: config.toolsets || {},
-    listTitle: "All toolsets",
-    emptyText: "No toolsets yet. Create one to bundle prompts, tools and skills for an alias.",
+    emptyText: "No toolsets yet.",
     notices: [catalogNotice(error)],
     tagKind: "toolset",
-    tagsByName: tags.byName,
-    row: (_name, toolset) => ({ sub: toolset.description || null }),
-    editor: ({ name, isNew, value }) => {
-      const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
-      // Same control and empty state as the alias form's library references.
-      const reference = (options, selected) => {
-        const group = orderedCheckGroup({ options, value: selected || [], names: true });
-        return { ...group, shown: options.length || (selected || []).length ? group.node : hint("Nothing defined yet.") };
+    tagsByName: toolsetTags,
+    row: (name, toolset) => {
+      const count = composeUsers(catalog, "toolset", name).length;
+      const usage = `${count} ${count === 1 ? "alias" : "aliases"}`;
+      return {
+        sub: toolset.description || null,
+        aside: el("span", { title: `Used by ${usage}` }, usage),
       };
-      const prompts = reference(names("prompts"), value.prompts);
-      const mcps = reference(names("mcps"), value.mcps);
-      const skills = reference(names("skills"), value.skills);
-      const skillsMode = selectInput(value.skills_mode ?? "index",
-        SKILLS_MODES.map((mode) => ({ value: mode, label: SKILLS_MODE_LABELS[mode] ?? mode })), { "aria-label": "Skills mode" });
-      const delegates = reference([...names("aliases"), ...names("pools")], value.delegates);
-      const approval = selectInput(value.approval ?? "", presetChoices(catalog), { "aria-label": "Default approval preset" });
-      const team = teamEditor(value.team, catalog);
-      const tagList = tagsField("toolset", isNew ? null : name, isNew ? [] : (tags.byName?.[name] ?? []), { error: tags.error });
-      const delegation = [
-        fieldGroup("Delegates", delegates.shown, { hint: hint("Aliases and combos this toolset may hand work to.") }),
-        team.node,
-      ];
+    },
+    editor: ({ name, isNew, value }) => {
+      const description = descriptionField(value.description);
+      const references = REFERENCES.map(({ key, kind, ...list }) => {
+        const entries = key === "delegates" ? { ...config.pools, ...config.aliases } : config[key];
+        const options = Object.entries(entries || {}).map(([value, entry]) => ({
+          value, label: value, description: entry?.description, tag: tags?.[kind]?.[value]?.[0],
+        }));
+        return { key, ...itemList({ ...list, options, items: [...new Set(value[key] || [])] }) };
+      });
+      const approval = approvalField("Default approval", approvals, value.approval ?? "");
+      const team = teamEditor(value.team, catalog, tags, approvals);
+      const background = backgroundEditor(value.background);
+      const skillsMode = segmentedField(SKILLS_LABEL, SKILLS_CHOICES, value.skills_mode ?? "index");
+      const tagList = tagChips("toolset", isNew ? null : name, isNew ? [] : (toolsetTags?.[name] ?? []), {
+        error: tagsError, suggestions: Object.values(toolsetTags || {}).flat(),
+      });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
+        header: { description, tags: tagList, status: isNew ? null : usedBy(composeUsers(catalog, "toolset", name)) },
         sections: [
-          field("Description", description),
-          formSection({ title: "Contents", fields: [
-            fieldGroup("Prompts, in order", prompts.shown, { hint: hint("Appended to the system prompt in this order.") }),
-            fieldGroup("Skills", skills.shown),
-            fieldGroup("MCP servers", mcps.shown),
-          ] }),
-          formSection({ title: "Approval", fields: [
-            field("Default approval preset", approval, { hint: hint("The preset a compose alias starts from when it does not choose one.") }),
-          ] }),
-          formSection({ title: "Delegation", fields: value.delegates?.length || value.team ? delegation : [
-            el("details", {}, el("summary", {}, "Lets this toolset hand work to other aliases"), delegation),
-          ] }),
-          el("details", {}, el("summary", {}, "Advanced"),
-            field("Skills mode", skillsMode, { hint: hint("How skills reach the agent.") }), tagList.node),
-          isNew ? null : usedBySection(composeUsers(catalog, "toolset", name), { singular: "toolset", who: "compose alias" }),
+          propertyRows([{ label: "Default approval", control: approval.node }]),
+          references.map(({ node }) => node),
+          el("details", { class: "sub-section" }, el("summary", { class: "sub-title" }, "Advanced"),
+            el("div", { class: "details-body" },
+              propertyRows([{ label: SKILLS_LABEL, control: skillsMode.node }]),
+              el("section", { class: "sub-section", "aria-label": "When it hands work off" },
+                el("h3", { class: "sub-title" }, "When it hands work off"),
+                propertyRows([...background.rows, team.row]), team.fields))),
         ],
         notice: context.notice,
         back: "#/toolsets",
@@ -105,13 +177,11 @@ export async function renderToolsets(main, context) {
         save: async (target) => {
           await api.putToolset(target, toolsetBody({
             description: description.value,
-            prompts: prompts.read(),
-            mcps: mcps.read(),
-            skills: skills.read(),
-            skills_mode: skillsMode.value,
-            delegates: delegates.read(),
-            approval: approval.value,
+            ...Object.fromEntries(references.map(({ key, read }) => [key, read()])),
+            skills_mode: skillsMode.read(),
+            approval: approval.read(),
             team: team.read(),
+            background: background.read(),
           }));
           await tagList.save(target);
           return isNew ? { hash: toolsetHash(target) } : { refresh: SAVED };

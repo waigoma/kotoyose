@@ -5,8 +5,8 @@ import { orNull } from "../library-components/component-model.js";
 
 /** The two forms an alias can be edited in. */
 export const ALIAS_FORMS = Object.freeze([
-  Object.freeze({ value: "flat", label: "Flat" }),
-  Object.freeze({ value: "compose", label: "Compose from parts" }),
+  Object.freeze({ value: "compose", label: "A toolset" }),
+  Object.freeze({ value: "flat", label: "Its own list" }),
 ]);
 
 /** The form a saved alias opens in: Compose when it holds a compose reference, Flat otherwise. */

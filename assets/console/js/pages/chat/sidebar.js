@@ -5,6 +5,7 @@ import { emptyState, errorLine } from "../../components/states.js";
 import { count, timeLabel } from "../../core/format.js";
 import { chatHash, enc, replaceChatHash } from "./helpers.js";
 import { mergeProvisionalSessions, sidebarLiveStatuses } from "./session-events.js";
+import { panelBadge } from "./agents-model.js";
 import { turnStore, TURN_STATUS_META } from "./turn-store.js";
 
 import { groupSessions, pinnedPositionChanges, projectSelection } from "./projects-model.js";
@@ -132,8 +133,28 @@ export function mountSidebar(chat) {
   let loadingMore = false;
   let sessionsTotal = 0;
   let sessions = [];
+  let agentSummaries = {};
   let sidebarFetchSeq = 0;
   let searchTimer = null;
+
+  function agentBadgesEqual(a, b) {
+    const keysA = Object.keys(a || {}).filter((k) => panelBadge(a[k]).count > 0);
+    const keysB = Object.keys(b || {}).filter((k) => panelBadge(b[k]).count > 0);
+    if (keysA.length !== keysB.length) return false;
+    for (const k of keysA) {
+      const ba = panelBadge(a[k]);
+      const bb = panelBadge(b[k]);
+      if (ba.count !== bb.count || ba.tone !== bb.tone) return false;
+    }
+    return true;
+  }
+
+  function setAgentSummaries(nextSummaries = {}) {
+    const next = nextSummaries && typeof nextSummaries === "object" ? nextSummaries : {};
+    if (agentBadgesEqual(agentSummaries, next)) return;
+    agentSummaries = next;
+    if (chat.isAlive()) chat.renderSessionList();
+  }
   // ── Left sidebar: sessions list ───────────────────────────────────────
   const newChatBtn = el("button", { type: "button", class: "btn btn-sm btn-primary" }, "+ New chat");
   const searchInput = el("input", {
@@ -175,6 +196,17 @@ export function mountSidebar(chat) {
         const srStatus = showStatus
           ? el("span", { class: "sr-only" }, ` (${statusMeta.label})`)
           : null;
+        const agentSummary = item.conversation_key ? agentSummaries[item.conversation_key] : null;
+        const agentBadge = agentSummary ? panelBadge(agentSummary) : null;
+        const showAgents = Boolean(agentBadge && agentBadge.count > 0);
+        const agentCue = showAgents
+          ? el("span", {
+              class: `chat-session-agents${agentBadge.tone === "attention" ? " is-attention" : ""}`,
+              title: agentBadge.tone === "attention"
+                ? `${agentBadge.count} background ${agentBadge.count === 1 ? "agent" : "agents"} awaiting approval`
+                : `${agentBadge.count} background ${agentBadge.count === 1 ? "agent" : "agents"} running`,
+            }, dot(agentBadge.tone === "attention" ? "warning" : "ring-positive"), String(agentBadge.count))
+          : null;
         const link = el("a", {
           class: "chat-session-item",
           href: chatHref(item),
@@ -184,6 +216,7 @@ export function mountSidebar(chat) {
           statusDot,
           el("span", { class: item.title ? "chat-session-title" : "chat-session-title mono" },
             item.title || item.conversation_key || "—"),
+          agentCue,
           statusCue,
           srStatus),
         el("div", { class: "chat-session-meta small muted" },
@@ -342,5 +375,5 @@ export function mountSidebar(chat) {
     });
   }
 
-  return { node: sidebar, drawerToggle: drawer.toggle, backdrop: drawer.backdrop, loadProjects, moveSession, restore, cleanup };
+  return { node: sidebar, drawerToggle: drawer.toggle, backdrop: drawer.backdrop, loadProjects, moveSession, setAgentSummaries, restore, cleanup };
 }

@@ -437,6 +437,11 @@ async fn catalog_lists_presets_effort_steps_and_matrix() {
     assert_eq!(body["effort_steps"]["acp"], json!([]));
     assert_eq!(model_row(&body)["efforts"], body["effort_steps"]["claude"]);
     assert_eq!(
+        model_row(&body)["effort_options"],
+        body["effort_steps"]["claude"]
+    );
+    assert_eq!(model_row(&body)["connection_options"], json!(["cli"]));
+    assert_eq!(
         model_row(&body)["places"],
         json!({
             "host": {"connection": "cli"},

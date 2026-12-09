@@ -1,6 +1,8 @@
 use kotoyose_domain::TurnEvent;
 use thiserror::Error;
 
+const EXECUTION_LIMIT_PREFIX: &str = "turn execution limit exceeded: ";
+
 /// 外部プロセスや接続の失敗。秘密値や provider 応答本文は保持しない。
 #[derive(Debug, Error)]
 pub enum RuntimeError {
@@ -20,6 +22,9 @@ pub enum RuntimeError {
     ChildUnavailable(String),
     #[error("turn timed out")]
     Timeout,
+    /// 承認待ちを除く実行時間の上限に達した。
+    #[error("{EXECUTION_LIMIT_PREFIX}{limit_seconds}")]
+    ExecutionLimit { limit_seconds: u64 },
     #[error("turn cancelled")]
     Cancelled,
     #[error("process failed: {0}")]
@@ -79,6 +84,14 @@ impl RuntimeError {
             Self::ProviderError("provider request failed".into())
         }
     }
+    /// Host と Child が共有する timeout イベントから実行時間の上限を取り出す。
+    pub fn execution_limit_seconds(code: &str, message: &str) -> Option<u64> {
+        if code != "timeout" {
+            return None;
+        }
+        message.strip_prefix(EXECUTION_LIMIT_PREFIX)?.parse().ok()
+    }
+
     pub(crate) fn event(&self) -> TurnEvent {
         self.event_with_message(self.to_string())
     }
@@ -92,7 +105,7 @@ impl RuntimeError {
                 Self::RateLimited { .. } => "rate_limited",
                 Self::CapacityExhausted => "capacity_exhausted",
                 Self::ChildUnavailable(_) => "child_unavailable",
-                Self::Timeout => "timeout",
+                Self::Timeout | Self::ExecutionLimit { .. } => "timeout",
                 Self::Cancelled => "cancelled",
                 Self::ProcessFailed(_) => "process_failed",
                 Self::ProtocolError(_) => "protocol_error",
@@ -107,6 +120,7 @@ impl RuntimeError {
                     | Self::CapacityExhausted
                     | Self::ChildUnavailable(_)
                     | Self::Timeout
+                    | Self::ExecutionLimit { .. }
             ),
         }
     }

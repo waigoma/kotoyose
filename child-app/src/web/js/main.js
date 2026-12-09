@@ -1,29 +1,63 @@
 import { text } from './text.js';
-import { bindNavigation } from './nav.js';
-import { operate, startSession } from './session.js';
+import { bindNavigation, isPolicyPage } from './nav.js';
+import { closed, hasSession, operate, startSession } from './session.js';
 import { stopHeartbeat, updateHeartbeat } from './status.js';
 import { loadHostMcp, loadPolicy, observePolicy, isPolicyDirty, discardPolicyEdits } from './pages/workspace.js';
-import { isExpectedShutdown, loadSettings, renderHandoff } from './pages/settings.js';
+import { enterLogs, isExpectedShutdown, loadSettings, renderHandoff, restartToUpdate } from './pages/settings.js';
 import { bindProviders, enterProviders, updateProviderPolicyControls } from './pages/providers.js';
+import { bindOverview, renderOverviewProviders } from './pages/overview.js';
+import { checkProviderLogins, components, declarations, loadProviders, loadingProviders, resetProviders } from './providers/store.js';
+import { message } from './view.js';
 
 for (const element of document.querySelectorAll('[data-text]')) element.textContent = text[element.dataset.text];
 for (const element of document.querySelectorAll('[data-aria]')) element.setAttribute('aria-label', text[element.dataset.aria]);
 
-bindNavigation((page, changed) => {
+async function refreshProviders({ messageId, endpoint }) {
+  if (closed || loadingProviders) return;
+  const otherMessage = messageId === 'components-message' ? 'overview-provider-message' : 'components-message';
+  message(otherMessage);
+  message('declaration-message');
+  message(messageId, text.checkingProviders);
+  const { componentError, declarationError } = await loadProviders(endpoint);
+  if (closed) return;
+  message('components-message', componentError, Boolean(componentError));
+  message('declaration-message', declarationError, Boolean(declarationError));
+  const overviewError = componentError || declarationError || components.error || declarations.error;
+  message('overview-provider-message', overviewError, Boolean(overviewError));
+  checkProviderLogins();
+}
+
+bindNavigation((page, changed, previousPage) => {
   renderHandoff();
   updateHeartbeat();
-  if (page === 'workspace') {
-    if (!isPolicyDirty()) operate('policy-message', null, loadPolicy);
-    operate('host-mcp-message', null, loadHostMcp);
-  }
-  if (page === 'providers' && changed) enterProviders();
-  if (page === 'settings') {
-    operate('idle-message', null, loadSettings);
-  }
-}, (page) => page === 'workspace' && isPolicyDirty() && discardPolicyEdits());
-bindProviders();
+  if (isPolicyPage(page) && !isPolicyPage(previousPage)) operate('policy-message', null, loadPolicy);
+  if (page === 'mcp' && changed) operate('host-mcp-message', null, loadHostMcp);
+  if (page === 'providers' && changed) enterProviders(refreshProviders);
+  if (changed && page === 'settings/logs') enterLogs();
+  if (changed && page === 'settings/startup') operate('idle-message', null, loadSettings);
+}, (page, nextPage) => isPolicyPage(page) && !isPolicyPage(nextPage) && isPolicyDirty() && discardPolicyEdits());
+bindProviders(refreshProviders);
+bindOverview(refreshProviders, restartToUpdate);
 
-observePolicy(updateProviderPolicyControls);
+observePolicy(() => {
+  updateProviderPolicyControls();
+  renderOverviewProviders();
+});
 document.addEventListener('child-session-closed', stopHeartbeat);
+document.addEventListener('child-session-closed', () => {
+  resetProviders();
+  message('overview-provider-message');
+  message('components-message');
+  message('declaration-message');
+});
+document.addEventListener('child-enrolled', async () => {
+  await loadingProviders;
+  refreshProviders({ messageId: 'overview-provider-message' });
+});
 document.addEventListener('visibilitychange', updateHeartbeat);
-startSession(isExpectedShutdown).then(updateHeartbeat);
+startSession(isExpectedShutdown).then(() => {
+  updateHeartbeat();
+  if (!hasSession()) return;
+  operate('provider-policy-message', null, loadPolicy);
+  refreshProviders({ messageId: 'overview-provider-message' });
+});

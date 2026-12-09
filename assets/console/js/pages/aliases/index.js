@@ -1,10 +1,10 @@
-// Aliases: named model + connection + execution settings. List with connection / place chips, editor in a side peek.
+// Aliases: list named agents and edit their model, execution and resources.
 
 import { modelWithEffortLabel } from "../../components/model-label.js";
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { SAVED, entityForm, entityHash, entityPage } from "../../components/entity-page.js";
-import { loadTagsByName, tagsField } from "../../components/tags-field.js";
+import { loadTags, tagChips } from "../../components/tags-field.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
 import { aliasComposePrefill } from "./alias-model.js";
 import { aliasForm } from "./form.js";
@@ -12,13 +12,16 @@ import { aliasForm } from "./form.js";
 export const aliasHash = (name) => entityHash("aliases", name);
 const DEFAULTS = { place: "local", surface: "read", approval: "auto", skills_mode: "index" };
 
+/** Render the alias list and selected editor. */
 export async function renderAliases(main, context) {
   const { config, refresh } = context;
   const loadChildren = async () => {
     try { return (await api.children()).children || []; } catch { return []; /* Local aliases remain editable. */ }
   };
-  const [children, { catalog, error }, tags] = await Promise.all([loadChildren(), loadCatalog(), loadTagsByName("alias")]);
+  const [children, { catalog, error }, { tags, error: tagsError }, mcpStatus] = await Promise.all([loadChildren(), loadCatalog(), loadTags(),
+    Promise.resolve().then(() => api.mcpStatus()).catch(() => null)]);
   if (!main.isConnected) return;
+  const aliasTags = tags?.alias;
   await entityPage(main, context, {
     route: "aliases",
     title: "Aliases",
@@ -26,24 +29,25 @@ export async function renderAliases(main, context) {
     newLabel: "New alias",
     singular: "alias",
     items: config.aliases || {},
-    listTitle: "All aliases",
     emptyText: "No aliases yet. Create one to give a model a name clients can call.",
     defaults: DEFAULTS,
     notices: [catalogNotice(error)],
     tagKind: "alias",
-    tagsByName: tags.byName,
+    tagsByName: aliasTags,
     row: (_name, alias) => ({
-      sub: [alias.compose ? modelWithEffortLabel(catalog, alias.compose.model, alias.compose.effort) : alias.model, alias.description].filter(Boolean).join(" · ") || null,
-      meta: el("span", { class: "row-tags" }, [alias.connection, alias.compose?.place || alias.place || "local"].filter(Boolean)
-        .map((tag) => el("span", { class: "place-tag" }, tag))),
+      sub: alias.description || null,
+      aside: el("span", {}, alias.compose
+        ? modelWithEffortLabel(catalog, alias.compose.model, alias.compose.effort)
+        : alias.model),
     }),
     editor: ({ name, isNew, value }) => {
       const compose = isNew ? aliasComposePrefill(context.query) : null;
-      const { sections, body } = aliasForm(compose ? { ...value, compose } : value, { config, children, catalog });
-      const tagList = tagsField("alias", isNew ? null : name, isNew ? [] : (tags.byName?.[name] ?? []), { error: tags.error });
+      const { sections, body, description } = aliasForm(compose ? { ...value, compose } : value, { config, children, catalog, mcpStatus, tags, isNew });
+      const tagList = tagChips("alias", isNew ? null : name, isNew ? [] : (aliasTags?.[name] ?? []), { error: tagsError, suggestions: Object.values(aliasTags || {}).flat() });
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
-        sections: [...sections, tagList.node],
+        header: { description, tags: tagList },
+        sections,
         notice: context.notice,
         back: "#/aliases",
         refresh,

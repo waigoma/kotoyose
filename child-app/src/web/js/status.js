@@ -3,10 +3,11 @@ import { byId, message, show } from './view.js';
 import { api, closed, hasSession, operate } from './session.js';
 import { activePage, selectPage } from './nav.js';
 import { renderAppUpdate } from './pages/settings.js';
-import { dot, statusChip } from './console/components/badge.js';
+import { renderOverviewStatus } from './pages/overview.js';
+import { dot } from './console/components/badge.js';
 import { errorState, notice } from './console/components/states.js';
 
-export let enrollmentNeeded;
+let enrollmentNeeded;
 let heartbeatTimer;
 
 export function stopHeartbeat() {
@@ -14,7 +15,7 @@ export function stopHeartbeat() {
   heartbeatTimer = undefined;
 }
 
-function renderStatus({ link, enrolled, version, runner_bytes: bytes, update, can_update, restart_needed }) {
+function renderStatus({ link, enrolled, name, version, runner_bytes: bytes, update, can_update, restart_needed }) {
   if (closed) return link;
   const needsEnrollment = !enrolled || ['unregistered', 'stopped'].includes(link.connection);
   let state = text.notEnrolled;
@@ -31,9 +32,15 @@ function renderStatus({ link, enrolled, version, runner_bytes: bytes, update, ca
       tone = 'warning';
     }
   }
-  message('connection-state', state);
-  show('connection-address', link.host);
-  byId('connection-dot').className = byId('details-dot').className = dot(tone).className.trim();
+  const childName = (enrolled && name) || text.notEnrolled;
+  message('account-name', childName);
+  message('account-menu-name', childName);
+  message('account-tile', Array.from(childName)[0].toUpperCase());
+  message('account-version', text.accountVersion(version, link.host));
+  const accountStatus = link.host && state === text.connected ? text.connectedTo(link.host) : state;
+  message('connection-state', accountStatus);
+  byId('connection-state').setAttribute('title', accountStatus);
+  byId('connection-dot').className = dot(tone).className.trim();
 
   const form = byId('enroll-form');
   const enrollment = byId(needsEnrollment ? 'connection-enrollment' : 'settings-enrollment');
@@ -41,12 +48,17 @@ function renderStatus({ link, enrolled, version, runner_bytes: bytes, update, ca
   byId('connection-enrollment').hidden = !needsEnrollment;
   byId('re-enroll').hidden = !enrolled || needsEnrollment;
   message('enroll-submit', enrolled ? text.enrollAgain : text.enroll);
-  byId('connection-card').hidden = !enrolled;
+  byId('connection-card').hidden = !(link.applying_policy || (!needsEnrollment && link.error));
   byId('refresh-status').hidden = needsEnrollment;
 
-  message('connection-summary', text.connectionSummary(state, link.host));
-  message('versions', text.versionLine(version, link.host_version));
+  byId('settings-connection-card').hidden = !enrolled;
+  byId('settings-enrollment-hint').hidden = !needsEnrollment;
+  const summary = text.connectionSummary(state, link.host);
+  const versions = text.versionLine(version, link.host_version);
+  for (const id of ['connection-summary', 'settings-connection-summary']) message(id, summary);
+  message('settings-versions', versions);
   show('last-error', needsEnrollment ? null : link.error);
+  show('settings-connection-error', link.error);
   const applying = byId('applying-policy');
   applying.hidden = !link.applying_policy;
   if (!applying.hidden && !applying.children.length) {
@@ -57,19 +69,14 @@ function renderStatus({ link, enrolled, version, runner_bytes: bytes, update, ca
   if (reason.textContent !== (link.error ?? '')) {
     reason.replaceChildren(...(link.error ? [errorState(link.error)] : []));
   }
-  const runnerLabel = link.runner ? text.running : text.idle;
-  const runner = byId('runner');
-  if (runner.textContent !== runnerLabel) {
-    runner.replaceChildren(statusChip({ tone: link.runner ? 'positive' : '', label: runnerLabel }));
-  }
-  show('memory', link.runner ? (bytes == null ? text.noMemory : text.memoryMiB(bytes)) : null);
-  message('interrupt-hint', link.work ? text.exitInterrupt(link.work) : '');
-  const updateInProgress = renderAppUpdate(update, can_update, restart_needed, link.work);
-  const navigate = !updateInProgress &&
-    (enrollmentNeeded === undefined || (needsEnrollment && !enrollmentNeeded));
+  renderOverviewStatus({ link, version, bytes, enrolled, needsEnrollment });
+  const updateInProgress = renderAppUpdate(update, can_update, link.work, restart_needed);
+  const navigate = !updateInProgress && needsEnrollment && enrollmentNeeded === false;
+  const newlyEnrolled = !needsEnrollment && enrollmentNeeded === true;
   enrollmentNeeded = needsEnrollment;
+  if (newlyEnrolled) document.dispatchEvent(new Event('child-enrolled'));
   if (navigate) {
-    selectPage(needsEnrollment ? 'connection' : 'providers');
+    selectPage('overview');
   }
   return link;
 }
@@ -84,6 +91,6 @@ export function updateHeartbeat() {
   stopHeartbeat();
   if (closed || !hasSession() || document.visibilityState !== 'visible') return;
   const heartbeat = () => operate('status-message', null, refreshStatus);
-  heartbeatTimer = setInterval(heartbeat, { connection: 5_000, settings: 1_000 }[activePage] ?? 60_000);
+  heartbeatTimer = setInterval(heartbeat, { overview: 5_000, 'settings/connection': 5_000, 'settings/updates': 1_000 }[activePage] ?? 60_000);
   heartbeat();
 }

@@ -159,6 +159,8 @@ aliases:
                 context_breakdown: None,
                 requested_pool: None,
                 origin_child: false,
+                turn_origin: None,
+                wake_notices: None,
             },
             state.turns.reserve("admin", "conversation").unwrap(),
             |_, _| Box::pin(futures_util::stream::pending()),

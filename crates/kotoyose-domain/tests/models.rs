@@ -203,6 +203,24 @@ fn several_connections_default_to_subscription_then_api_key_then_name() {
 }
 
 #[test]
+fn catalog_connection_options_include_unselected_connections_in_default_order() {
+    let router = config("").connections["router"].clone();
+    let mut config = ConfigV2::from_yaml_str(&format!(
+        "{THREE}models:\n  anthropic/claude-opus-5-5: {{connections: [claude-apikey]}}\n"
+    ))
+    .unwrap();
+    config.connections.insert("router".into(), router);
+    let models = available_models(&config, &no_api());
+    let model = find(&models, "claude/claude-opus-5-5");
+    assert_eq!(model.connections.len(), 1);
+    assert_eq!(model.connections[0].name, "claude-apikey");
+    assert_eq!(
+        model.connection_options,
+        ["claude-cli", "claude-token", "win-claude", "claude-apikey"]
+    );
+}
+
+#[test]
 fn configured_connection_order_wins_and_a_choice_must_serve_the_place() {
     let config = ConfigV2::from_yaml_str(&format!(
         "{THREE}models:\n  claude/claude-opus-5-5: {{connections: [claude-apikey, claude-cli]}}\n"
@@ -670,6 +688,32 @@ fn with_agent(levels: &[&str]) -> ConfigV2 {
         }],
     );
     config
+}
+
+#[test]
+fn catalog_effort_options_include_discovered_and_driver_steps_after_narrowing() {
+    let mut agent = with_agent(&["low", "high"]);
+    let agent_model = "antigravity/gemini-4-hydrogen";
+    agent.models.insert(
+        agent_model.into(),
+        ModelOverride {
+            efforts: vec!["low".into()],
+            ..ModelOverride::default()
+        },
+    );
+    let models = available_models(&agent, &no_api());
+    let discovered = find(&models, agent_model);
+    assert_eq!(discovered.efforts, ["low"]);
+    assert_eq!(discovered.effort_options, ["low", "high"]);
+
+    let claude = config("models:\n  claude/custom: {efforts: [low]}\n");
+    let models = available_models(&claude, &no_api());
+    let from_driver = find(&models, "claude/custom");
+    assert_eq!(from_driver.efforts, ["low"]);
+    assert_eq!(
+        from_driver.effort_options,
+        driver_effort_choices(Driver::Claude)
+    );
 }
 
 #[test]

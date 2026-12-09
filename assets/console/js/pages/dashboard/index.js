@@ -5,17 +5,21 @@ import { findModel, modelLabel, splitCooldownKey } from "../../components/model-
 import { api, encodeSegment } from "../../core/api.js";
 import { anyChecking, connectionPoller } from "../../core/connection-poll.js";
 import { setNavCount } from "../../components/nav.js";
-import { delegatedChip, dot, isDelegatedTurn, statusTone } from "../../components/badge.js";
+import { autoChip, delegatedChip, dot, isDelegatedTurn, isWakeTurn, statusTone } from "../../components/badge.js";
 import { el, preservingFocus } from "../../core/dom.js";
 import { card } from "../../components/card.js";
 import { pageHeader } from "../../components/page.js";
 import { emptyState, errorLine, errorState, loadingState } from "../../components/states.js";
 import { dataTable, rowMeta } from "../../components/list.js";
 import { count, timeLabel } from "../../core/format.js";
-import { connectionAuthBadge, connectionAttention, connectionHash } from "../../components/provider-connections.js";
+import { connectionAuthBadge, connectionAttention, connectionHash, connectionProviderId } from "../../components/provider-connections.js";
 import { quotaSignature, renderCompactQuota, renderQuotaRows } from "../../components/provider-quota.js";
 
 const ACTIVITY_LIMIT = 10;
+const UPDATE_OFFERS = new Map([
+  ["available", { title: "Update available", detail: "Download and install it from Updates." }],
+  ["ready", { title: "Update ready", detail: "Downloaded and verified. Install it from Updates." }],
+]);
 
 /** Items that need a person, built from the config, pool state, and connection health. */
 export function attentionItems(config, pools, connections = [], catalog = null) {
@@ -32,7 +36,7 @@ export function attentionItems(config, pools, connections = [], catalog = null) 
         tone: attention.severity || "warning",
         title: `Connection ${conn.id}: ${statusText}`,
         detail: detailParts,
-        action: { label: "Open connection", href: connectionHash(conn.id) },
+        action: { label: "Open connection", href: connectionHash(conn.id, connectionProviderId(conn, config)) },
       });
     }
   }
@@ -48,6 +52,28 @@ export function attentionItems(config, pools, connections = [], catalog = null) 
     }
   }
   return items;
+}
+
+export function hostUpdateItem(view) {
+  if (!view?.supported) return null;
+  const action = { label: "Open Updates", href: "#/settings/updates" };
+  if (view.phase === "installed") {
+    return {
+      tone: "warning",
+      title: "Restart to finish the update",
+      detail: ["The new version is installed. Restart the host to use it."],
+      action,
+    };
+  }
+  const offer = UPDATE_OFFERS.get(view.phase);
+  const version = view.latest?.version;
+  if (!offer || !version) return null;
+  return {
+    tone: "positive",
+    title: `${offer.title} — v${version.replace(/^v/, "")}`,
+    detail: [offer.detail],
+    action,
+  };
 }
 
 function attentionRow(item) {
@@ -138,7 +164,7 @@ function renderQuotaList(connections, config, setSecretNames, openQuota) {
     return [conn, el("div", { class: "quota-row" },
       el("div", { class: "quota-conn-meta" },
         el("div", { class: "conn-row-top" },
-          el("a", { class: "row-title", href: connectionHash(conn.id) }, conn.id),
+          el("a", { class: "row-title", href: connectionHash(conn.id, connectionProviderId(conn, config)) }, conn.id),
           el("span", { class: "row-status" }, dot(badge.tone), badge.label)),
         rowMeta(state.plan, cliVersionLabel(state.cli_version), badge.detail)),
       bars || (!state.child_state || state.child_state === "online"
@@ -157,7 +183,8 @@ function activityTable(items) {
       el("span", { class: "mono small" }, timeLabel(row.received_at)),
       el("span", { class: "row-title-line" },
         el("span", { class: "item-name" }, row.model || ""),
-        isDelegatedTurn(row) ? delegatedChip() : null),
+        isDelegatedTurn(row) ? delegatedChip() : null,
+        isWakeTurn(row) ? autoChip() : null),
       el("span", { class: "row-status small" }, dot(statusTone(row.status)), row.status || "—"),
       el("span", { class: "mono small" }, count(row.tokens_in)),
       el("span", { class: "mono small" }, count(row.tokens_out)),
@@ -180,15 +207,17 @@ export async function renderDashboard(main, { config, counts }) {
     activity.card,
   );
 
-  const [pools, interactions, connectionsRes, secretsRes, childrenRes, catalogRes] = await Promise.allSettled([
+  const [pools, interactions, connectionsRes, secretsRes, childrenRes, catalogRes, hostUpdateRes] = await Promise.allSettled([
     api.poolState(),
     api.interactions(ACTIVITY_LIMIT, { includeSubagents: true }),
     api.connections({ cached: true }),
     api.secrets(),
     api.children(),
     api.componentsCatalog(),
+    api.hostUpdate({ redirectOnUnauthorized: false }),
   ]);
   if (!main.isConnected) return;
+  const updateItem = hostUpdateItem(hostUpdateRes.value);
   const secretsList = secretsRes.status === "fulfilled" ? ((secretsRes.value && secretsRes.value.secrets) || []) : [];
   const setSecretNames = new Set(secretsList.filter((s) => s.set !== false).map((s) => s.name));
   let connections = connectionsRes.status === "fulfilled" && Array.isArray(connectionsRes.value && connectionsRes.value.connections)
@@ -197,30 +226,34 @@ export async function renderDashboard(main, { config, counts }) {
   const openQuota = new Set();
 
   function drawAttention() {
-    if (pools.status === "fulfilled") {
-      const items = attentionItems(config, pools.value, connections, catalogRes.value);
+    const hasPools = pools.status === "fulfilled";
+    const items = hasPools
+      ? attentionItems(config, pools.value, connections, catalogRes.value)
+      : attentionItems(config, { pools: {} }, connections);
+    if (hasPools) {
       for (const child of childrenRes.status === "fulfilled" ? childrenRes.value.children || [] : []) {
         const state = child.state || child.child_state;
         if (state === "disconnected" || state === "revoked") items.push({ tone: "warning", title: `Child ${child.name}: ${state}`, action: { label: "Open children", href: "#/children" } });
       }
+    }
+    if (updateItem) items.push(updateItem);
+    if (hasPools || updateItem) {
       counts.attention = items.length;
       setNavCount("dashboard", items.length);
       attention.tally.hidden = items.length === 0;
       attention.tally.textContent = `${items.length} ${items.length === 1 ? "item" : "items"}`;
-      const none = anyChecking(connections)
-        ? { tone: "ring-positive", title: "Checking connections…" }
-        : { tone: "positive", title: "Nothing needs attention" };
-      preservingFocus(attention.body, () => attention.body.replaceChildren(...(items.length === 0
-        ? [attentionRow(none)]
-        : items.map(attentionRow))));
-    } else {
-      const reason = pools.reason;
-      const routeItems = attentionItems(config, { pools: {} }, connections);
-      preservingFocus(attention.body, () => attention.body.replaceChildren(el("div", { class: "card-body stack" },
-        errorLine(`Attention data is unavailable: ${reason.message}`),
-        el("p", { class: "hint" }, "Connection attention is shown below.")),
-      ...routeItems.map(attentionRow)));
     }
+    const rows = items.map(attentionRow);
+    if (!hasPools) {
+      rows.unshift(el("div", { class: "card-body stack" },
+        errorLine(`Attention data is unavailable: ${pools.reason.message}`),
+        el("p", { class: "hint" }, "Connection attention is shown below.")));
+    } else if (rows.length === 0) {
+      rows.push(attentionRow(anyChecking(connections)
+        ? { tone: "ring-positive", title: "Checking connections…" }
+        : { tone: "positive", title: "Nothing needs attention" }));
+    }
+    preservingFocus(attention.body, () => attention.body.replaceChildren(...rows));
   }
 
   function drawQuota() {

@@ -28,6 +28,11 @@ const button = (label, root = main) => {
   return result;
 };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+const editDescription = async (form, value) => {
+  const input = form.all("textarea").find((node) => node.getAttribute("aria-label") === "Description");
+  input.value = value;
+  await input.fire("input", new Event("input", { bubbles: true }));
+};
 
 globalThis.location = { hash: "#/aliases" };
 globalThis.requestAnimationFrame = (callback) => callback();
@@ -57,6 +62,14 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
   await render(main, context);
   const panel = document.body.all("aside")[0];
   const form = panel.all("form")[0];
+  const header = form.children[0];
+  assert.equal(header.className, "editor-header");
+  button("Save", header);
+  assert.ok(!form.all("div").some((node) => node.className === "form-actions"));
+  // Save stays disabled until a field changes: edit the description and revert it before saving.
+  const original = page === "aliases" ? config.aliases.sample.description : config.pools.sample.description;
+  await editDescription(form, "Updated");
+  await editDescription(form, original);
   await form.fire("submit", { preventDefault() {} });
   assert.deepEqual(writes, [["sample", config[key].sample]], `${key} must round trip its native definition`);
   if (page === "combos") {
@@ -70,7 +83,8 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
       ...config.pools.sample, candidates: [...config.pools.sample.candidates].reverse(),
     }]);
   }
-  const deletion = button("Delete", panel);
+  await button("⋯", header).fire("click");
+  const deletion = button("Delete", document.body);
   await deletion.fire("click");
   assert.deepEqual(deletes, []);
   await deletion.fire("click");
@@ -79,8 +93,9 @@ for (const [page, singular, exported] of [["aliases", "Alias", "renderAliases"],
   main.replaceChildren();
   await render(main, { ...context, rest: ["new"] });
   const newPanel = document.body.all("aside")[0];
-  const inputs = newPanel.all("input");
-  inputs[0].value = "created";
+  const newHeader = newPanel.all("form")[0].children[0];
+  button("Create", newHeader);
+  newHeader.all("input").find((node) => node.getAttribute("aria-label") === "Name").value = "created";
   await newPanel.all("form")[0].fire("submit", { preventDefault() {} });
   assert.equal(writes.at(-1)[0], "created");
 }
@@ -150,30 +165,29 @@ try {
   await renderAliases(main, { config, rest: ["sample"], refresh: async () => {} });
   const panel = document.body.all("aside")[0];
   const text = panel.textContent;
-  for (const heading of ["Model & connection", "Execution", "Library", "Advanced"]) assert.ok(text.includes(heading), heading);
-  assert.ok(text.includes("Index (name, description, path; agent reads on demand)"));
-  assert.ok(text.includes("Inline (inject SKILL.md body)"));
-  const selects = panel.all("select");
-  const mode = selects.find((select) => select.getAttribute("aria-label") === "Skills mode");
-  assert.equal(mode.value, "inline");
-  mode.value = "index";
-  const effort = selects.find((select) => select.getAttribute("aria-label") === "Reasoning effort");
-  effort.value = "";
+  for (const heading of ["Model", "Runs on", "What it can use", "Advanced"]) assert.ok(text.includes(heading), heading);
+  const mode = panel.all("div").find((group) => group.getAttribute("aria-label") === "Skills mode");
+  assert.equal(button("Full text up front", mode).getAttribute("aria-pressed"), "true");
+  await button("A list to load from", mode).fire("click");
+  const staleEffort = panel.all("button").find((node) => node.textContent === "high (not offered)");
+  await button("Default", staleEffort.parent).fire("click");
   const rootInputs = () => panel.all("input").filter((input) => /^Allowed root \d+$/.test(input.getAttribute("aria-label") || ""));
   assert.deepEqual(rootInputs().map((input) => input.value), ["/workspace"]);
   await button("Add root", panel).fire("click");
   rootInputs()[1].value = "  /other  ";
   await button("Add root", panel).fire("click");
   assert.equal(rootInputs().length, 3, "an empty row is dropped when saving");
-  const roleGroups = panel.all("div").filter((node) => node.getAttribute("role") === "group").map((node) => node.getAttribute("aria-label"));
-  for (const label of ["Prompts", "Skills", "MCP servers", "Delegates", "Allowed roots"]) assert.ok(roleGroups.includes(label), label);
+  for (const label of ["Prompts", "Skills", "MCP servers", "Hands work to", "Allowed roots"]) assert.ok(text.includes(label), label);
+  await flush();
   await panel.all("form")[0].fire("submit", { preventDefault() {} });
   assert.deepEqual(writes.at(-1), ["sample", { ...config.aliases.sample, skills_mode: "index", reasoning_effort: null, cwd_allowed_roots: ["/workspace", "/other"] }]);
   destroyPeek();
   main.replaceChildren();
   await renderAliases(main, { config, rest: ["sample"], refresh: async () => {} });
   assert.match(main.textContent, /New alias/);
-  assert.match(main.textContent, /model · example/);
+  const aliasRow = main.all("a").find((link) => link.getAttribute("href") === "#/aliases/sample");
+  assert.match(aliasRow.textContent, /model/);
+  assert.equal(aliasRow.getAttribute("title"), "example");
   assert.doesNotMatch(main.textContent, /New Aliases|Native v2/);
   destroyPeek();
 }
@@ -192,12 +206,16 @@ try {
   await renderAliases(main, { config: ordered, rest: ["ordered"], refresh: async () => {} });
   const panel = document.body.all("aside")[0];
   const form = panel.all("form")[0];
+  await editDescription(form, "Ordered prompts");
   await form.fire("submit", { preventDefault() {} });
-  assert.deepEqual(writes.at(-1)[1].prompts, ["z-base", "a-override"], "saving without touching keeps the order");
-  const box = (value) => panel.all("input").find((node) => node.attributes.type === "checkbox" && node.value === value);
-  box("m-mid").checked = true;
-  await box("m-mid").fire("change", { bubbles: true });
+  assert.deepEqual(writes.at(-1)[1].prompts, ["z-base", "a-override"], "editing the description keeps the prompt order");
+  await button("+ Add prompt", panel).fire("click");
+  const menu = document.body.all("div").find((node) => node.className.split(" ").includes("search-menu"));
+  const middle = menu.all("button").find((node) => node.querySelector("span")?.textContent === "m-mid");
+  assert.ok(middle);
+  await middle.fire("click");
   await panel.all("button").find((node) => node.attributes["aria-label"] === "Move a-override up").fire("click");
+  await flush();
   await form.fire("submit", { preventDefault() {} });
   assert.deepEqual(writes.at(-1)[1].prompts, ["a-override", "z-base", "m-mid"], "ticked last, then moved");
   destroyPeek();
@@ -206,61 +224,99 @@ console.log("Console v2 native CRUD tests passed");
 // Native connection auth must preserve env/base_url, with no legacy top-level form keys.
 destroyPeek();
 main.replaceChildren();
-const { connectionForm } = await load("pages/providers/connection-form.js");
-const { createDirtyTracker } = await load("components/peek.js");
+const { renderProviders } = await load("pages/providers/index.js");
+const { connectionProviderId } = await load("components/provider-connections.js");
 const connection = { id: "key", driver: "openai", profile: "openai", on: "child:win", data_policy: "trains", show_quota: true, auth: { kind: "api_key", secret: null, env: "OPENAI_API_KEY", base_url: "https://endpoint.invalid/v1" } };
 const connectionWrites = [];
 api.putConnection = async (...args) => connectionWrites.push(args);
-const connectionNode = connectionForm(connection, false, [], [], async () => {}, createDirtyTracker());
-main.append(connectionNode);
-await connectionNode.fire("submit", { preventDefault() {} });
+api.machine = api.tools = api.secrets = api.providerDeclarations = async () => ({});
+const byLabel = (root, tag, label) => root.all(tag).find((node) => node.getAttribute("aria-label") === label);
+const setControl = async (node, value, type = "change") => {
+  node.value = value;
+  await node.fire(type, new Event(type, { bubbles: true }));
+};
+async function renderConnectionEditor(existing = null, provider = existing ? connectionProviderId(existing) : "claude") {
+  destroyPeek();
+  main.replaceChildren();
+  const id = existing?.id || "new";
+  const rest = [provider, "connection", id];
+  location.hash = `#/providers/${rest.join("/")}`;
+  api.connections = async () => ({ connections: existing ? [existing] : [] });
+  await renderProviders(main, { config, rest, refresh: async () => {} });
+  const detail = main.all("section").find((node) => node.className === "entity-detail-pane");
+  const submit = button(existing ? "Save" : "Create", detail);
+  const form = detail.all("form").find((node) => node.getAttribute("id") === submit.getAttribute("form"));
+  assert.ok(form);
+  return form;
+}
+const submit = async (form) => form.fire("submit", { preventDefault() {} });
+const setQuota = async (form) => {
+  const quota = form.all("input").find((node) => node.getAttribute("type") === "checkbox");
+  quota.checked = true;
+  await quota.fire("change", new Event("change", { bubbles: true }));
+};
+
+const connectionNode = await renderConnectionEditor({ ...connection, show_quota: false });
+await setQuota(connectionNode);
+await submit(connectionNode);
 assert.deepEqual(connectionWrites, [["key", { driver: "openai", provider: "openai", on: "child:win", data_policy: "training_allowed", show_quota: true, auth: connection.auth }]]);
 
 for (const provider of ["custom-provider", ""]) {
-  main.replaceChildren();
   // A raw connection has provider and no Console profile projection.
-  const raw = { ...connection, provider };
+  const raw = { ...connection, provider, show_quota: false };
   delete raw.profile;
-  const rawNode = connectionForm(raw, false, [], [], async () => {}, createDirtyTracker());
-  main.append(rawNode);
-  await rawNode.fire("submit", { preventDefault() {} });
+  const form = await renderConnectionEditor(raw);
+  await setQuota(form);
+  await submit(form);
   assert.equal(connectionWrites.at(-1)[1].provider, provider || null);
 }
 
+for (const provider of ["local", "openai"]) {
+  const form = await renderConnectionEditor(null, "openai_compat");
+  await setControl(byLabel(form, "input", "Provider declaration"), provider, "input");
+  await setControl(byLabel(form, "input", "Connection ID"), `new-${provider}`, "input");
+  await setControl(byLabel(form, "select", "Authentication"), "api_key");
+  await setControl(byLabel(form, "input", "Environment variable"), connection.auth.env, "input");
+  await submit(form);
+  assert.equal(connectionWrites.at(-1)[1].provider, provider);
+  assert.equal(location.hash, `#/providers/openai_compat/connection/new-${provider}`);
+}
+
 for (const driver of ["claude", "codex", "acp"]) {
-  const form = connectionForm({ driver, on: "isolated" }, true, [], [], async () => {}, createDirtyTracker());
-  main.replaceChildren(form);
-  const configDir = form.all("input").find((node) => node.value === "~/.local/share/kotoyose/auth/claude-cli");
+  const form = await renderConnectionEditor();
+  await setControl(byLabel(form, "select", "Driver"), driver);
+  await setControl(byLabel(form, "select", "Machine"), "isolated");
+  const configDir = form.all("input").find((node) => node.value === "~/.local/share/kotoyose/auth/claude-sub");
   assert.ok(configDir, driver);
-  await form.fire("submit", { preventDefault() {} });
-  assert.equal(connectionWrites.at(-1)[1].auth.config_dir, "~/.local/share/kotoyose/auth/claude-cli");
-  configDir.value = "";
-  await configDir.fire("input", { bubbles: true });
-  await form.fire("submit", { preventDefault() {} });
+  await submit(form);
+  assert.equal(connectionWrites.at(-1)[1].auth.config_dir, "~/.local/share/kotoyose/auth/claude-sub");
+  await setControl(configDir, "", "input");
+  await submit(form);
   assert.equal(connectionWrites.at(-1)[1].auth.config_dir, null);
 }
 
 {
-  const form = connectionForm(null, true, [], [], async () => {}, createDirtyTracker());
-  main.replaceChildren(form);
-  const input = (label) => form.all("input").find((node) => node.attributes["aria-label"] === label);
-  const place = form.all("select").find((node) => node.attributes["aria-label"] === "Machine");
-  place.value = "isolated";
-  await place.fire("change", { bubbles: true });
-  const id = input("Connection ID");
-  id.value = "my-cli";
-  await id.fire("input", { bubbles: true });
-  await form.fire("submit", { preventDefault() {} });
+  const form = await renderConnectionEditor();
+  await setControl(byLabel(form, "select", "Machine"), "isolated");
+  await setControl(byLabel(form, "input", "Connection ID"), "my-cli", "input");
+  await submit(form);
   assert.equal(connectionWrites.at(-1)[1].auth.config_dir, "~/.local/share/kotoyose/auth/my-cli");
 }
 
 for (const [isNew, home] of [[false, null], [false, "~/existing"], [true, "~/existing"]]) {
-  const form = connectionForm({ id: "isolated-cli", driver: "claude", on: "isolated",
-    auth: { kind: "subscription", home } }, isNew, [], [], async () => {}, createDirtyTracker());
-  main.replaceChildren(form);
-  await form.fire("submit", { preventDefault() {} });
+  const form = await renderConnectionEditor(isNew ? null : {
+    id: "isolated-cli", driver: "claude", on: "isolated", show_quota: false, auth: { kind: "subscription", home },
+  });
+  if (isNew) {
+    await setControl(byLabel(form, "input", "Home directory"), home, "input");
+    await setControl(byLabel(form, "select", "Machine"), "isolated");
+  } else {
+    await setQuota(form);
+  }
+  await submit(form);
   assert.deepEqual(connectionWrites.at(-1)[1].auth, { kind: "subscription", config_dir: null, home });
 }
+destroyPeek();
 
 {
   // The machine of a connection is chosen from this machine and the enrolled Children.
@@ -461,7 +517,6 @@ assert.deepEqual(requested, [
 ]);
 
 const { connectionAuthBadge, connectionAttention } = await load("components/provider-connections.js");
-const { renderProviders } = await load("pages/providers/index.js");
 const checking = { auth: "unknown", checking: true, quota: [] };
 for (const conn of [
   { kind: "subscription", provider: "codex", state: checking },
@@ -506,49 +561,51 @@ const poll = async () => {
   await callback();
 };
 const context = { config: pollConfig, rest: [], query: new URLSearchParams(), refresh: async () => assert.fail("polling must not re-render the page"), counts: {} };
-const chip = () => main.all("a").find((item) => item.className === "connection-row")
-  .all("span").find((item) => item.className?.includes("state-chip")).textContent;
+const providerRow = () => main.all("a").find((item) => item.className === "connection-row");
+const chip = () => providerRow().all("span").find((item) => item.className?.includes("state-chip")).textContent;
 try {
-  // Providers: the open peek and its unsaved input survive while rows update in place.
+  // Providers: the inline editor and its unsaved input survive live checks.
   destroyPeek();
   main.replaceChildren();
   responses = [pending, pending, done];
-  globalThis.location = { hash: "#/providers/connection/sub" };
-  let teardown = await renderProviders(main, { ...context, rest: ["connection", "sub"] });
+  globalThis.location = { hash: "#/providers/codex/connection/sub" };
+  let teardown = await renderProviders(main, { ...context, rest: ["codex", "connection", "sub"] });
   assert.deepEqual(reads, [{ cached: true }]);
-  assert.equal(chip(), "Checking…");
-  const panel = document.body.all("aside")[0];
-  assert.match(panel.textContent, /Checking…/);
-  const input = panel.all("input")[1];
-  input.value = "unsaved";
-  const rowLink = main.all("a").find((item) => item.className === "connection-row");
-  rowLink.focus();
+  const panel = main.all("aside")[0];
+  assert.equal(panel.getAttribute("role"), "region");
+  const status = panel.all("div").find((item) => item.className === "peek-status");
+  assert.match(status.textContent, /Checking…/);
+  const input = byLabel(panel, "input", "Provider declaration");
+  await setControl(input, "unsaved", "input");
+  input.focus();
+  const initialDetails = status.children[0];
   await poll();
-  assert.equal(main.all("a").find((item) => item.className === "connection-row"), rowLink, "Unchanged responses must not redraw");
+  assert.equal(status.children[0], initialDetails, "Unchanged responses must not redraw");
   await poll();
   assert.equal(timers.size, 0, "Polling must stop when every check is done");
-  assert.equal(chip(), "logged out");
-  assert.equal(document.activeElement, main.all("a").find((item) => item.className === "connection-row"), "Redrawing must keep focus");
-  assert.notEqual(document.activeElement, rowLink);
-  assert.equal(document.body.all("aside")[0], panel);
-  assert.equal(panel.all("input")[1], input);
+  assert.match(status.textContent, /logged out/);
+  assert.equal(document.activeElement, input);
+  assert.equal(main.all("aside")[0], panel);
+  assert.equal(byLabel(panel, "input", "Provider declaration"), input);
   assert.equal(input.value, "unsaved");
   assert.match(panel.textContent, /logged out/);
   assert.doesNotMatch(panel.textContent, /Checking…/);
   teardown();
   destroyPeek();
 
-  // Refresh All asks for a background refresh and shows progress until it finishes.
+  // Check all asks for a background refresh and shows progress until it finishes.
   main.replaceChildren();
   reads.length = 0;
   responses = [done];
-  globalThis.location = { hash: "#/providers" };
-  teardown = await renderProviders(main, context);
+  globalThis.location = { hash: "#/providers/codex" };
+  const providerContext = { ...context, rest: ["codex"] };
+  teardown = await renderProviders(main, providerContext);
   assert.equal(timers.size, 0, "Settled connections must not be polled");
   const refreshes = [];
   let finishRefresh;
   api.refreshAllConnections = (options) => { refreshes.push(options); return new Promise((resolve) => { finishRefresh = resolve; }); };
-  const refreshButton = button("Refresh All");
+  const refreshButton = button("Check all");
+  providerRow().focus();
   const clicked = refreshButton.fire("click");
   assert.equal(refreshButton.textContent, "Checking…");
   assert.equal(refreshButton.disabled, true);
@@ -556,12 +613,17 @@ try {
   await clicked;
   assert.deepEqual(refreshes, [{ async: true }]);
   assert.match(chip(), /logged out.*Checking…/);
-  responses = [new Error("offline"), row({ auth: "ok", checking: false, quota: [] })];
+  const rowBeforePoll = providerRow();
+  responses = [row({ auth: "logged_out", checking: true, quota: [] }), new Error("offline"), row({ auth: "ok", checking: false, quota: [] })];
+  await poll();
+  assert.equal(providerRow(), rowBeforePoll, "Unchanged polling responses keep the provider row");
   await poll();
   assert.equal(refreshButton.textContent, "Checking…", "A failed read is retried");
   await poll();
   assert.equal(chip(), "ok");
-  assert.equal(refreshButton.textContent, "Refresh All");
+  assert.notEqual(providerRow(), rowBeforePoll, "The changed state redraws the provider row");
+  assert.equal(refreshButton.textContent, "Check all");
+  assert.equal(document.activeElement, providerRow(), "Redrawing must keep focus");
   assert.equal(refreshButton.disabled, false);
   assert.equal(timers.size, 0);
   teardown();
@@ -570,7 +632,7 @@ try {
   for (const leave of [(stop) => stop(), () => main.remove()]) {
     main.replaceChildren();
     responses = [pending];
-    teardown = await renderProviders(main, context);
+    teardown = await renderProviders(main, providerContext);
     reads.length = 0;
     const [[id, { callback }]] = timers;
     leave(teardown);
@@ -585,7 +647,7 @@ try {
   // A response that arrives after teardown is ignored.
   main.replaceChildren();
   responses = [pending];
-  teardown = await renderProviders(main, context);
+  teardown = await renderProviders(main, providerContext);
   let answer;
   const settled = api.connections;
   api.connections = () => new Promise((resolve) => { answer = resolve; });
@@ -626,10 +688,10 @@ try {
 console.log("Console v2 background status polling tests passed");
 
 {
-  const form = connectionForm(null, true, [], [], async () => {}, createDirtyTracker());
-  const byLabel = (tag, label) => form.all(tag).find((node) => node.getAttribute("aria-label") === label);
-  const machine = byLabel("select", "Machine");
-  const configDir = byLabel("input", "Config directory");
+  const form = await renderConnectionEditor();
+  const field = (tag, label) => byLabel(form, tag, label);
+  const machine = field("select", "Machine");
+  const configDir = field("input", "Config directory");
   configDir.value = "/typed/config";
   const requests = [];
   api.browse = async (path) => {
@@ -640,22 +702,25 @@ console.log("Console v2 background status polling tests passed");
     requests.push([name, path]);
     return { path: "/users/desktop", directories: [{ name: ".claude", path: "/users/desktop/.claude" }], truncated: true };
   };
-  await byLabel("button", "Browse server paths for Config directory").fire("click");
+  const dialog = () => document.body.querySelector("dialog");
+  const cancelBrowse = () => dialog().all("button").find((node) => node.textContent === "Cancel").fire("click");
+  await field("button", "Browse server paths for Config directory").fire("click");
   assert.equal(requests[0][0], "host");
+  await cancelBrowse();
   machine.value = "child:win";
   await machine.fire("change");
-  assert.equal(byLabel("input", "Config directory"), configDir);
+  assert.equal(field("input", "Config directory"), configDir);
   assert.equal(configDir.value, "/typed/config");
-  assert.ok(form.all("section").every((panel) => panel.hidden));
   for (const label of ["Config directory", "Home directory"]) {
-    await byLabel("button", `Browse folders on win for ${label}`).fire("click");
+    await field("button", `Browse folders on win for ${label}`).fire("click");
     await flush();
+    assert.match(dialog().textContent, /\.claude/);
+    await cancelBrowse();
   }
   assert.deepEqual(requests.slice(1), [["win", null], ["win", null]]);
-  assert.match(form.textContent, /\.claude/);
   machine.value = "isolated";
   await machine.fire("change");
-  assert.ok(byLabel("button", "Browse server paths for Home directory"));
+  assert.ok(field("button", "Browse server paths for Home directory"));
 }
 
 {

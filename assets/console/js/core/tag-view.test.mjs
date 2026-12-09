@@ -89,3 +89,20 @@ test("distinct_tags_lists_each_tag_once_in_name_order", () => {
   assert.deepEqual(distinctTags(tagsByName), ["db", "Db", "prod"]);
   assert.deepEqual(distinctTags(null), []);
 });
+
+test("tagColor is stable and maps untagged to grey", () => {
+  const { tagColor, UNTAGGED } = tagView;
+  const color = tagColor("coding");
+  assert.deepEqual(color, tagColor("coding"));
+  assert.match(color.bg, /^var\(--tag-[1-6]-bg\)$/);
+  assert.deepEqual(color, { bg: "var(--tag-5-bg)", fg: "var(--tag-5-fg)" });
+  assert.equal(UNTAGGED, "Untagged");
+  assert.equal(tagColor("Untagged").bg, "var(--tag-none-bg)");
+  assert.deepEqual(tagColor("untagged"), tagColor(UNTAGGED));
+});
+
+test("searchNames filters case-insensitively", () => {
+  const names = ["Github", "postgres"];
+  assert.deepEqual(tagView.searchNames(names, "git"), ["Github"]);
+  assert.deepEqual(tagView.searchNames(names, ""), names);
+});

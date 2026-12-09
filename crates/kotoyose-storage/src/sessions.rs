@@ -1,3 +1,6 @@
+#[path = "delegation_records.rs"]
+mod delegation_records;
+pub use delegation_records::meta;
 mod handoff;
 use crate::{
     StoragePool,
@@ -14,7 +17,7 @@ use std::{
 };
 #[path = "session_completion.rs"]
 mod session_completion;
-pub use session_completion::RuntimeCompletion;
+pub use session_completion::{RESTART_REASON, RuntimeCompletion};
 #[path = "session_groups.rs"]
 mod session_groups;
 #[path = "session_metrics.rs"]

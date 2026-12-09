@@ -1,6 +1,9 @@
 import { text } from './text.js';
 import { byId, message } from './view.js';
 
+// The tab keeps its session token so a reload stays signed in. The Child forgets every session when
+// Settings closes, so a token left in a closed tab is refused and the page asks to reopen Settings.
+const STORED_TOKEN = 'kotoyose-child-session';
 let token = '';
 export let closed = false;
 let sessionReady;
@@ -16,12 +19,33 @@ export function hasSession() {
   return Boolean(token);
 }
 
+function remember(value) {
+  try {
+    if (value) sessionStorage.setItem(STORED_TOKEN, value);
+    else sessionStorage.removeItem(STORED_TOKEN);
+  } catch {
+    // Storage can be unavailable; the session then lasts until the page reloads.
+  }
+}
+
+function storedToken() {
+  try {
+    return sessionStorage.getItem(STORED_TOKEN) || '';
+  } catch {
+    return '';
+  }
+}
+
 export function closeSession() {
   token = '';
+  remember('');
   closed = true;
   document.dispatchEvent(new Event('child-session-closed'));
-  document.querySelectorAll('main button, main input, main select, main textarea').forEach((control) => {
+  document.querySelectorAll('aside button, main button, main input, main select, main textarea, main fieldset').forEach((control) => {
     control.disabled = true;
+  });
+  document.querySelectorAll('main a, main summary').forEach((control) => {
+    control.inert = true;
   });
 }
 
@@ -48,7 +72,9 @@ export async function request(path, data, stream = false, method = data === unde
   if (response.status === 401 && !closed) disconnected();
   if (response.ok && stream) return response;
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || text.httpError(response.status));
+  if (!response.ok) {
+    throw Object.assign(new Error(result.error || text.httpError(response.status)), { status: response.status });
+  }
   return result;
 }
 
@@ -56,12 +82,14 @@ async function openSession() {
   const code = location.hash.slice(1);
   history.replaceState(null, '', location.pathname);
   if (!code) {
-    disconnected();
+    token = storedToken();
+    if (!token) disconnected();
     return;
   }
   try {
     const session = await request('session', { code });
     token = session.token;
+    remember(token);
   } catch (error) {
     disconnected();
     message('status-message', error.message, true);

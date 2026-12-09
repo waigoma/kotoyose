@@ -77,6 +77,10 @@ pub(super) async fn execute(
     body: ChatCompletionRequest,
     delivery: Delivery,
 ) -> Result<Response, AppError> {
+    let work = state
+        .work
+        .enter()
+        .map_err(crate::work_gauge::Draining::http)?;
     let execution = prepare(
         state,
         policy,
@@ -87,7 +91,7 @@ pub(super) async fn execute(
         TurnOrigin::Direct,
     )
     .await?;
-    super::chat_execution::run(execution).await
+    super::chat_execution::run(execution, work).await
 }
 
 /// 入力の検査、設定の確定、候補と会話キーの決定まで行う。HTTP 経路と `start_turn` が共有する。
@@ -108,7 +112,8 @@ pub(super) async fn prepare(
             "max_tokens is not supported by the current runtime contract",
         ));
     }
-    if body.messages.is_empty() {
+    // Wake は会話を予約してから通知だけで本文を組み立てられる。
+    if body.messages.is_empty() && !matches!(origin, TurnOrigin::Wake { .. }) {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "messages cannot be empty",
@@ -163,6 +168,7 @@ pub(super) async fn prepare(
     };
     let grants = super::chat_delegation::TurnGrants::new(state.delegation.clone());
     Ok(ExecutionContext {
+        default_timeout_seconds: None,
         received_at,
         state,
         policy,

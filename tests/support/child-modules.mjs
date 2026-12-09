@@ -34,5 +34,6 @@ registerHooks({
 export async function loadChild() {
   const query = '?test=' + ++instance;
   await import('/js/main.js' + query);
-  return import('/js/pages/providers.js' + query);
+  const nav = await import('/js/nav.js' + query);
+  return { ...await import('/js/pages/providers.js' + query), selectPage: nav.selectPage };
 }

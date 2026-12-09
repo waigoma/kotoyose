@@ -119,7 +119,7 @@ async fn overview_classifies_caches_and_invalidates_crud() {
     assert_eq!(initial["checked_at"], Value::Null);
     assert_eq!(
         initial["items"]["ok"],
-        json!({"state":"unknown","tool_count":null,"checked_at":null,"error":null,"transport":"http"})
+        json!({"state":"unknown","tools":null,"tool_count":null,"checked_at":null,"error":null,"transport":"http"})
     );
     assert_eq!(
         call(&app, "POST", "/admin/mcps/status/refresh", None, false)

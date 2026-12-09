@@ -1,6 +1,5 @@
-// Roots of a place: one path per row with "+ add". A place that can browse (the catalog's `browse`) also offers
-// Browse… on each row, which lists the place's folders through the folder API (the shared path picker with that
-// loader), so the path is chosen on that machine. The first root is typed; Browse… narrows within the roots it has.
+// A place's workspaces have one path per row. Type the first workspace path, then use Browse… where available
+// to choose a folder within the place's saved workspaces on that machine.
 
 import { placeFolderLoader } from "../../components/place-folder-loader.js";
 import { el } from "../../core/dom.js";
@@ -22,10 +21,10 @@ export function rootsEditor({ place = null, browse = null, on = "host", value = 
   const browsable = Boolean(place) && menu.canBrowse;
   const editor = pathListEditor({
     value,
-    itemLabel: "Root",
+    itemLabel: "Workspace folder",
     placeholder: "/path/to/folder",
-    addLabel: "+ add",
-    emptyText: "No roots yet. A place with roots limits the folders a session may use.",
+    addLabel: "+ Add folder",
+    emptyText: "No workspace folders. Sessions here may use any folder.",
     browse: browsable,
     pickerOptions: {
       title: machineFolderTitle(on),
@@ -34,6 +33,5 @@ export function rootsEditor({ place = null, browse = null, on = "host", value = 
     },
   });
   const note = !browsable && menu.note ? el("p", { class: "hint" }, menu.note) : null;
-  const heading = el("span", { class: "field-label" }, "Folders this place may use");
-  return { node: el("div", { class: "stack" }, heading, editor.node, note), read: editor.read };
+  return { node: el("div", { class: "stack place-workspaces" }, editor.node, note), read: editor.read };
 }

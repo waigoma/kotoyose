@@ -1,4 +1,5 @@
 //! 委譲の権限。`kyd_` の grant は親 turn 1 件に結び付き、API キーは名前で呼べる範囲に限る。
+use super::tasks::Mode;
 use crate::{routes::chat_turn::DelegatedFrom, routes::chat_turn::TurnOrigin, turns::LiveTurn};
 use kotoyose_domain::{ClientPolicy, delegation::ComposeRequest};
 use std::sync::{
@@ -97,14 +98,17 @@ pub enum Caller {
 /// 子・会話・上限を数える単位。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Scope {
-    Grant(String),
+    Conversation { owner: String, key: String },
     Key(String),
 }
 
 impl Caller {
     pub(super) fn scope(&self) -> Scope {
         match self {
-            Self::Grant(grant) => Scope::Grant(grant.token.clone()),
+            Self::Grant(grant) => Scope::Conversation {
+                owner: grant.owner.clone(),
+                key: grant.parent_conversation_key.clone(),
+            },
             Self::ApiKey { name, .. } => Scope::Key(name.clone()),
         }
     }
@@ -131,17 +135,23 @@ impl Caller {
     }
 
     /// 子の interactions.metadata に残す親の情報。API キーには親 turn が無いので、キー名を示す。
-    pub(super) fn delegated_from(&self) -> DelegatedFrom {
+    pub(super) fn delegated_from(&self, task_id: String, mode: Mode) -> DelegatedFrom {
         match self {
             Self::Grant(grant) => DelegatedFrom {
                 parent_conversation_key: grant.parent_conversation_key.clone(),
                 parent_turn_id: grant.parent_turn_id().to_owned(),
                 parent_alias: grant.parent_alias.clone(),
+                task_id,
+                mode: mode.as_str(),
+                scope: "grant",
             },
             Self::ApiKey { name, .. } => DelegatedFrom {
                 parent_conversation_key: format!("api-key:{name}"),
                 parent_turn_id: String::new(),
                 parent_alias: name.clone(),
+                task_id,
+                mode: mode.as_str(),
+                scope: "api_key",
             },
         }
     }

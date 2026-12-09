@@ -94,3 +94,108 @@ test("Dashboard recent activity includes delegated turns and marks them", async 
     Object.assign(api, saved);
   }
 });
+
+test("Dashboard maps actionable host update phases", async () => {
+  const { hostUpdateItem } = await import("../assets/console/js/pages/dashboard/index.js");
+  const action = { label: "Open Updates", href: "#/settings/updates" };
+  const view = { supported: true, latest: { version: "v2.4.1" } };
+  assert.deepEqual(hostUpdateItem({ ...view, phase: "available" }), {
+    tone: "positive",
+    title: "Update available — v2.4.1",
+    detail: ["Download and install it from Updates."],
+    action,
+  });
+  assert.deepEqual(hostUpdateItem({ ...view, phase: "ready", latest: { version: "2.4.1" } }), {
+    tone: "positive",
+    title: "Update ready — v2.4.1",
+    detail: ["Downloaded and verified. Install it from Updates."],
+    action,
+  });
+  assert.deepEqual(hostUpdateItem({ supported: true, phase: "installed" }), {
+    tone: "warning",
+    title: "Restart to finish the update",
+    detail: ["The new version is installed. Restart the host to use it."],
+    action,
+  });
+  for (const phase of ["idle", "checking", "up_to_date", "downloading", "waiting", "installing", "restarting", "failed"]) {
+    assert.equal(hostUpdateItem({ ...view, phase }), null, phase);
+  }
+  assert.equal(hostUpdateItem({ ...view, phase: "available", supported: false }), null);
+  assert.equal(hostUpdateItem({ supported: true, phase: "ready", latest: null }), null);
+  assert.equal(hostUpdateItem(undefined), null);
+});
+
+test("Dashboard renders and counts a host update and silently ignores a failed update read", async (t) => {
+  const { renderDashboard } = await import("../assets/console/js/pages/dashboard/index.js");
+  const { renderSidebar } = await import("../assets/console/js/components/nav.js");
+  const { el } = await import("../assets/console/js/core/dom.js");
+  for (const name of ["poolState", "interactions", "connections", "secrets", "children", "componentsCatalog"]) {
+    t.mock.method(api, name, async () => ({}));
+  }
+  const config = {};
+  const counts = {};
+  const sidebar = renderSidebar({ current: "dashboard", config, counts });
+  const main = el("main");
+  document.body.append(sidebar, main);
+  t.after(() => { sidebar.remove(); main.remove(); });
+  const badge = sidebar.all("span").find((node) => node.getAttribute("data-count") === "dashboard");
+  const querySelector = document.querySelector.bind(document);
+  t.mock.method(document, "querySelector", (selector) =>
+    selector === '[data-count="dashboard"]' ? badge : querySelector(selector));
+  const hostUpdate = t.mock.method(api, "hostUpdate", async () => ({
+    supported: true, phase: "available", latest: { version: "2.4.1" },
+  }));
+
+  const stop = await renderDashboard(main, { config, counts });
+  assert.match(main.textContent, /Needs attention.*1 item/);
+  assert.match(main.textContent, /Update available — v2\.4\.1/);
+  assert.match(main.textContent, /Download and install it from Updates\./);
+  const link = main.all("a").find((node) => node.textContent === "Open Updates");
+  assert.equal(link?.getAttribute("href"), "#/settings/updates");
+  assert.equal(counts.attention, 1);
+  assert.equal(badge.textContent, "1");
+  stop();
+
+  main.replaceChildren();
+  hostUpdate.mock.mockImplementation(async () => { throw new Error("Host update read failed"); });
+  const stopAfterFailure = await renderDashboard(main, { config, counts });
+  assert.equal(hostUpdate.mock.callCount(), 2);
+  assert.match(main.textContent, /Nothing needs attention/);
+  assert.doesNotMatch(main.textContent, /Host update read failed|Open Updates/);
+  assert.equal(counts.attention, 0);
+  assert.equal(badge.textContent, "0");
+  stopAfterFailure();
+});
+
+test("Executions turn cards, Usage recent table, and Dashboard mark wake turns with Auto", async () => {
+  const { renderTurnCard } = await import("../assets/console/js/pages/executions/turns.js");
+  const { recentTable } = await import("../assets/console/js/pages/usage/recent.js");
+  const { renderDashboard } = await import("../assets/console/js/pages/dashboard/index.js");
+  const { el } = await import("../assets/console/js/core/dom.js");
+
+  const wakeTurn = { id: 10, model: "lead", status: "completed", prompt: "<agent-notification>...</agent-notification>", metadata: { turn_origin: "wake" } };
+  const normalTurn = { id: 11, model: "lead", status: "completed", prompt: "hi", metadata: {} };
+
+  const wakeCard = renderTurnCard(wakeTurn, 0, null, false, () => {}, () => true);
+  const normalCard = renderTurnCard(normalTurn, 1, null, false, () => {}, () => true);
+  assert.equal(wakeCard.all("span").filter((s) => s.className.includes("chip-auto") && s.textContent === "Auto").length, 1);
+  assert.equal(normalCard.all("span").filter((s) => s.className.includes("chip-auto")).length, 0);
+
+  const table = recentTable([wakeTurn, normalTurn]);
+  assert.equal(table.all("span").filter((s) => s.className.includes("chip-auto") && s.textContent === "Auto").length, 1);
+
+  const saved = { ...api };
+  api.interactions = async () => ({ items: [wakeTurn, normalTurn] });
+  for (const name of ["poolState", "connections", "secrets", "children", "componentsCatalog"]) {
+    api[name] = async () => ({});
+  }
+  try {
+    const main = el("main");
+    document.body.append(main);
+    await renderDashboard(main, { config: {}, counts: {} });
+    assert.equal(main.all("span").filter((s) => s.className.includes("chip-auto") && s.textContent === "Auto").length, 1);
+    main.remove();
+  } finally {
+    Object.assign(api, saved);
+  }
+});

@@ -1,5 +1,8 @@
 import { groupByTag } from "../../../core/tag-view.js";
-import { effortLabel, findModel, modelLabel } from "../../../components/model-label.js";
+import { effortStepsFor, findModel } from "../../../core/model-catalog.js";
+import { effortLabel, modelLabel } from "../../../components/model-label.js";
+
+export { effortStepsFor };
 
 export const SELECTION_MODE = Object.freeze({ COMPOSE: "compose", ALIAS: "alias" });
 const byName = (list, name) => list?.find((item) => item.name === name);
@@ -39,11 +42,6 @@ export function effectiveConnection(sel, catalog) {
   if (sel?.mode === SELECTION_MODE.ALIAS) return null;
   const offered = connectionsAt(catalog, sel?.model, sel?.place);
   return offered.find(({ name }) => name === sel.connection) ?? offered[0] ?? null;
-}
-
-export function effortStepsFor(catalog, name) {
-  const model = findModel(catalog, name);
-  return model?.efforts ?? catalog?.effort_steps?.[model?.driver] ?? [];
 }
 
 function compose(catalog, fields) {
@@ -238,7 +236,7 @@ export function runTargetForModel(model, catalog) {
   return { mode: SELECTION_MODE.ALIAS, name: model, place: byName(catalog?.aliases, model)?.place ?? null };
 }
 
-const APPROVAL_NAMES = {
+export const APPROVAL_NAMES = {
   "read-only": "Read only", "ask-all": "Ask all", "edit-auto": "Auto edit",
   "edit-auto-ask": "Auto edit, ask", full: "Full",
 };

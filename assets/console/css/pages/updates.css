@@ -1,0 +1,35 @@
+.updates-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.updates-steps {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding-inline-start: 24px;
+  max-width: 100%;
+}
+
+.updates-steps progress {
+  display: block;
+  width: min(100%, 320px);
+  margin-block: 6px;
+  accent-color: var(--accent);
+}
+
+.updates-steps .notice,
+.updates-steps .updates-inline {
+  margin-block-start: 6px;
+}
+
+.updates-steps [aria-current="step"] > .updates-step-label {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.updates-step-finished {
+  color: var(--text-3);
+}

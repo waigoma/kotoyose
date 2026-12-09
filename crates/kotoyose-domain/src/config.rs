@@ -1,7 +1,7 @@
 use crate::{
     DomainError,
     approval::PresetId,
-    components::{Compose, ModelOverride, Place, TeamFrame, Toolset},
+    components::{BackgroundSettings, Compose, ModelOverride, Place, TeamFrame, Toolset},
 };
 use serde::{Deserialize, Serialize};
 use std::{borrow::Cow, collections::BTreeMap};
@@ -252,6 +252,9 @@ pub struct Alias {
     /// flat alias の委譲範囲。compose alias は toolset から引き継ぐ。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<TeamFrame>,
+    /// 非同期委譲の自動起床と実行時間の設定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<BackgroundSettings>,
     pub bare: bool,
 }
 #[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

@@ -1,10 +1,11 @@
 // Places: where a compose alias runs. A host place can isolate its work on this machine; a Child place runs on that
-// Child. Roots limit the folders a session may use; they are browsed through the folder API where the place allows it.
+// Child. Workspaces determine which folders callers can browse and choose for a session.
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
+import { descriptionField, propertyRows } from "../../components/settings-parts.js";
 import { entityForm, entityHash, entityPage, SAVED } from "../../components/entity-page.js";
-import { field, selectInput, textInput, fieldGroup } from "../../components/form.js";
+import { selectInput, textInput } from "../../components/form.js";
 import { usedBySection } from "../../components/used-by.js";
 import { notice } from "../../components/states.js";
 import { catalogNotice, loadCatalog } from "../library-components/sections.js";
@@ -14,10 +15,6 @@ import {
 import { rootsEditor } from "../library-components/roots-editor.js";
 
 export const placeHash = (name) => entityHash("places", name);
-
-function hint(text) {
-  return el("span", { class: "hint" }, text);
-}
 
 async function loadChildren() {
   try {
@@ -40,34 +37,35 @@ export async function renderPlaces(main, context) {
   await entityPage(main, context, {
     route: "places",
     title: "Places",
-    subtitle: "Where a compose alias runs: this machine, optionally isolated, or an enrolled Child, with the folders it may use.",
+    subtitle: "Choose where a compose alias runs and which workspace folders are available on that machine.",
     newLabel: "New place",
     singular: "place",
     items: config.places || {},
-    listTitle: "All places",
     emptyText: "No places yet. Create one to say where work runs and which folders it may use.",
     notices: [catalogNotice(error), childrenNotice(childrenError)],
     row: (_name, place) => ({ sub: [place.on, place.cwd].filter(Boolean).join(" · ") || null }),
     editor: ({ name, isNew, value }) => {
       const machine = selectInput(value.on ?? "host", machineChoices(children), { "aria-label": "Machine" });
       const isolation = selectInput(value.isolation ?? "local", ISOLATION_CHOICES, { "aria-label": "Isolation" });
-      const isolationField = field("Isolation", isolation, { hint: hint("Host places only. Isolated work runs in a sandbox on this machine.") });
-      // A Child place has no isolation choice, so the field is hidden while the machine is a Child.
-      const syncIsolation = () => { isolationField.hidden = isChildMachine(machine.value); };
-      machine.addEventListener("change", syncIsolation);
-      syncIsolation();
-      const cwd = textInput(value.cwd ?? "", { "aria-label": "Working directory", placeholder: "/path/to/folder" });
+      const cwd = textInput(value.cwd ?? "", { "aria-label": "Starts in", placeholder: "/path/to/folder" });
       const catalogPlace = isNew ? null : catalogPlaces.get(name) || null;
       const roots = rootsEditor({ place: isNew ? null : name, browse: catalogPlace?.browse ?? null, on: value.on, value: value.roots || [] });
-      const description = textInput(value.description ?? "", { "aria-label": "Description" }, { mono: false });
+      const description = descriptionField(value.description);
+      const rows = propertyRows([
+        { label: "Machine", control: machine, hint: "Host runs on this machine; a Child runs on that enrolled machine." },
+        { label: "Isolation", control: isolation, hint: "Host places only. Isolated work runs in a sandbox on this machine." },
+        { label: "Starts in", control: cwd, hint: "The default folder for compose aliases that use this place." },
+        { label: "Workspaces", control: el("div", { role: "group", "aria-label": "Workspaces" }, roots.node),
+          hint: "The folders sessions here may use and browse. Empty leaves them unlimited." },
+      ]);
+      const syncIsolation = () => rows.setRowHidden(isolation, isChildMachine(machine.value));
+      machine.addEventListener("change", syncIsolation);
+      syncIsolation();
       const { form, isDirty } = entityForm({
         name: isNew ? null : name,
+        header: { description },
         sections: [
-          field("Machine", machine, { hint: hint("Host runs on this machine; a Child runs on that enrolled machine.") }),
-          isolationField,
-          field("Working directory", cwd),
-          fieldGroup("Roots", roots.node, { hint: hint("The folders sessions here may use. Empty leaves the folder unlimited by the place.") }),
-          field("Description", description),
+          rows,
           isNew ? null : usedBySection(composeUsers(catalog, "place", name), { singular: "place", who: "compose alias" }),
         ],
         notice: context.notice,

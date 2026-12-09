@@ -188,6 +188,10 @@ CREATE TABLE IF NOT EXISTS kotoyose.api_keys (
 
 ALTER TABLE kotoyose.interactions ADD COLUMN IF NOT EXISTS api_key_name TEXT;
 CREATE INDEX IF NOT EXISTS idx_interactions_key_session ON kotoyose.interactions (conversation_key, api_key_name, received_at);
+CREATE INDEX IF NOT EXISTS idx_interactions_delegation_task
+    ON kotoyose.interactions ((metadata->>'delegation_task_id'));
+CREATE INDEX IF NOT EXISTS idx_interactions_parent_conversation
+    ON kotoyose.interactions (api_key_name, (metadata->>'parent_conversation_key'));
 CREATE TABLE IF NOT EXISTS kotoyose.library_documents (
     kind text NOT NULL CHECK (kind IN ('prompts', 'skills')),
     name text NOT NULL,

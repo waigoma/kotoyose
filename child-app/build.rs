@@ -62,7 +62,25 @@ fn build_id() -> String {
     if dirty { "unknown".into() } else { commit }
 }
 
+/// Windows の実行ファイルに、エクスプローラーやタスクバーで見えるアイコンと製品名を埋め込む。
+/// アイコンは `src/mark.rs` が描いたもの (`the_committed_icon_is_current` が食い違いを検出する)。
+fn embed_windows_icon() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    println!("cargo:rerun-if-changed=installer/kotoyose.ico");
+    let mut resource = winresource::WindowsResource::new();
+    resource
+        .set_icon("installer/kotoyose.ico")
+        .set("ProductName", "Kotoyose Child")
+        .set("FileDescription", "Kotoyose Child");
+    if let Err(error) = resource.compile() {
+        println!("cargo:warning=cannot embed the application icon: {error}");
+    }
+}
+
 fn main() {
+    embed_windows_icon();
     println!("cargo:rustc-env=KOTOYOSE_CHILD_BUILD_ID={}", build_id());
     println!(
         "cargo:rustc-env=KOTOYOSE_PACKAGE_VERSION={}",

@@ -12,3 +12,11 @@ export function declarationSummary(row) {
       `${item.platform || ""}: ${item.command || ""}${item.binary_paths?.length ? ` (${item.binary_paths.join(", ")})` : ""}`),
   };
 }
+
+export function installationLabel(row, version, lowercase = false) {
+  const pinned = version && version !== "official" ? `v${version}` : "";
+  if (!row.official_installers?.length && !row.platforms?.some((platform) => platform.has_official)
+    && version !== "official") return pinned;
+  const official = lowercase ? "official" : "Official";
+  return pinned ? `${official} · ${lowercase ? "pinned" : "Pinned"} ${pinned}` : official;
+}

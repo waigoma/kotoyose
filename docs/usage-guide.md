@@ -1,4 +1,4 @@
-# Kotoyose v2.3.0 利用ガイド
+# Kotoyose v2.4.0 利用ガイド
 
 ## v2.2 の新しい画面と設定の地図
 
@@ -8,7 +8,7 @@
 | モデル・toolset・place を設定で定義する | `config.yml` の `models` / `toolsets` / `places` / `pools` と alias の `compose` | [部品と compose](#部品-models--toolsets--places--combos-と-compose-v22) |
 | モデルの一覧、上限に当たったときの控え (Combos) を整える | Console の Models › Providers / Models / Combos | [モデルと Combos](#モデルと-combos-v22) |
 | 部品を画面で編集し、タグで整理する | Console の Models / Combos / Toolsets / Places | [部品のページとタグ](#部品のページ-models--combos--toolsets--places-とタグ) |
-| Console のメニューの並び | サイドバー | [メニューの地図](#console-のメニューの地図-v22) |
+| Console のメニューの並び | サイドバー | [メニューの地図](#console-のメニューの地図-v24) |
 | 会話をプロジェクトとタグで整理する | Chat のサイドバー | [プロジェクトとサイドバー](#プロジェクトとサイドバー) |
 | 取り込み元から prompt・skill・MCP を同期する | Console の Library、Sources | [Sources](#sources-取り込み元) |
 | 親のエージェントから子のエージェントへ仕事を任せる | toolset の `delegates` / `team`、`kotoyose` MCP | [委譲](#委譲-v22) |
@@ -17,7 +17,7 @@
 | 2.1 へ戻す | | [ロールバック](#21-へ戻すとき-ロールバック) |
 
 
-### Console のメニューの地図 (v2.2)
+### Console のメニューの地図 (v2.4)
 
 | グループ | ページ |
 | --- | --- |
@@ -25,9 +25,11 @@
 | Models | Providers (接続とログイン)、Models (モデルの一覧と上書き)、Combos (モデルの控え) |
 | Agents | Aliases、Toolsets |
 | Library | Prompts、Skills、MCPs、Sources |
-| Machines | Host (従来の Settings › Machine)、Children、Places |
+| Machines | Children、Places |
 | Monitor | Usage、Imports、Executions |
-| Settings | Endpoint、Secrets、Limits (skill のサイズ上限) |
+| 左下の Host 名メニュー | Settings、更新がある場合は `Update to v<版>`、サインイン中は Sign out |
+
+Host 名メニューから Settings を開くと、General (Host 情報)、Updates、Endpoint、Secrets、Limits (skill のサイズ上限) を選べます。
 
 Executions は委譲したターンと記録済みの親会話・親ターンを既定で表示し、Show delegated のチェックを外すと委譲行を非表示にできます。
 
@@ -43,11 +45,11 @@ Linux で隔離実行 (`place: isolated`) を使う場合は `bwrap` が必要�
 PostgreSQL は任意です。未設定の場合、Host はインメモリで動作します。
 
 公開リポジトリの GitHub Releases から `kotoyose-<版>-linux-x64.tar.gz` と対応する `.sha256` を同じディレクトリにダウンロードします。
-以下の `2.3.0` は、ダウンロードした版に置き換えてください。
+以下の `2.4.0` は、ダウンロードした版に置き換えてください。
 SHA-256 の照合に成功すると展開に進みます。
 
 ```sh
-version=2.3.0
+version=2.4.0
 archive="kotoyose-${version}-linux-x64.tar.gz"
 sha256sum -c "${archive}.sha256" && tar -xzf "$archive" && cd "kotoyose-${version}"
 ```
@@ -73,6 +75,21 @@ bin/kotoyose-cli validate --config config.yml && bin/kotoyose-server
 systemd で常駐させる場合は、同梱の `kotoyose.service.example` を使います。
 `/opt/kotoyose` を実際の展開先に変更し、`__DEPLOY_USER__` を実行ユーザー名、`__DEPLOY_UID__` をその UID、`__SERVICE_PATH__` を provider CLI などを含む実行環境の PATH に置き換えてください。
 unit は展開先の `.env` を `EnvironmentFile` として読み込みます。
+
+### Host を更新する
+
+Console の Settings › Updates で、GitHub Releases の最新版を確認し、取得と sha256 の検証、実行ファイルの差し替えまでを行えます。
+実行中の turn がある間は待機でき、中断して先へ進むこともできます。
+対応するのは Linux x64 の Host だけです。
+
+自動で再起動するには、Host が見張り役の下で動いている必要があります。
+systemd の `Restart=on-failure` (`kotoyose.service.example` の設定) があれば、差し替え後に Host が終了コード 75 で終了し、新しい版で起動し直します。
+見張り役の有無は、環境変数 `INVOCATION_ID` (systemd が設定する) か `KOTOYOSE_SUPERVISED=1` で判定します。
+見張り役がない場合は差し替えまでで止まり、手動での再起動を案内します。
+
+実行ユーザーは、`kotoyose-server` を置いたディレクトリに書き込める必要があります。
+そのディレクトリに、更新の作業用に `.kotoyose-update` フォルダーを作り、元の実行ファイルは `kotoyose-server.previous` として残します。
+元に戻すには、`kotoyose-server.previous` を `kotoyose-server` へ戻して再起動します。
 
 ### ソースからビルドする
 
@@ -141,6 +158,8 @@ alias の中身を、モデル・toolset・place に分けて書けます。従�
 | `pools` (Combos) | `candidates` (`{model, effort?}` の並び)、`cooldown_seconds` (既定 30)、`description`。後述 |
 | `toolsets` | `prompts`、`mcps`、`skills`、`skills_mode` (`index` / `inline`)、`delegates`、`team` (組み立てて委譲できる範囲。後述)、`approval` (既定の承認プリセット)、`description` |
 | `places` | `on` (`host` または `child:<name>`、必須)、`isolation` (`local` / `isolated`。`isolated` は `host` だけ)、`cwd`、`roots`、`description` |
+
+agent (ACP) のモデルでは、`efforts` を固定の段階一覧と照合しません。実行時に指定した段階を agent が報告していなければ、その指定を無視して agent の現在の段階で実行します。
 
 ```yaml
 models:
@@ -302,7 +321,9 @@ local 実行で作業ディレクトリ外の読み取りを禁じる alias は�
 
 MCP の `headers` / `env` の値には `secret:NAME` を書けます。
 実行時に Secrets から解決し、解決した値は出力から除去します。
-Console の MCPs では、接続確認 (保存前の定義も可)、名前変更 (参照している alias も更新)、選択したキーの Secrets への移行ができます。
+Console の MCPs では、ヘッダーや環境変数の `Value is` で `Secret` または `Text` を選びます。ヘッダーの `Sends:` には送信内容のプレビューが出ます。Secret の値やマスク済みの値は伏せ字で表示します。
+
+`Check again` で編集中の値を使って接続を確認できます。保存前の新規サーバーも確認できます。接続確認に成功すると、`Tools` にツール名と説明が出て、検索できます。一覧は表示専用です。名前変更、Secrets への移行 (`Move values to Secrets…`)、削除は `⋯` メニューから行います。名前変更時は参照している alias も更新します。
 
 ### Sources (取り込み元)
 
@@ -484,11 +505,16 @@ Chat の過去のユーザーメッセージで **Rewind** を選ぶと、その
 
 Console の `Models` グループに `Models`・`Combos`、`Agents` に `Toolsets`、`Machines` に `Places` のページがあります。それぞれ `config.yml` の `models`・`pools`・`toolsets`・`places` を編集します。保存はファイル全体を書き直し、コメントは残りません。
 
+Aliases、Toolsets、MCPs、Prompts、Skills、Combos、Places では、左の一覧から項目を選び、右の編集欄で設定を変更します。左の検索欄で名前を絞り込めます。幅の狭い画面では一覧と編集欄を切り替えて表示し、編集欄の戻るリンクで一覧に戻れます。Models は専用のモデル一覧から編集画面を開きます。
+
+Aliases、Toolsets、MCPs では、編集欄の上部に `Save` と `⋯` メニューがあり、変更があると `Unsaved` が出ます。削除は `⋯` メニューから行います。
+
+- **Aliases**: `Tools from` の `A toolset` を選ぶと、指定した toolset の内容を `What it can use` で確認できます。`Its own list` を選ぶと、prompt、skill、MCP サーバー、委譲先を alias ごとに編集できます。
 - **Models**: provider ごとにモデルを並べ、表示名・ID・出どころ (Bundled / API / Config)・place ごとに解決される接続を出します。行を開くと上書きを編集できます (label、description、既定の effort、使う effort の段、context window、cost、接続の順)。`Add model` で、接続のある provider にモデル ID を足します。`Refresh list` は API の一覧を取り直します。effort は接続の driver が持つ段階の中から選びます (claude は `low` `medium` `high` `xhigh` `max`、codex は `none` `minimal` `low` `medium` `high` `xhigh`、openai は `none` `minimal` `low` `medium` `high`。acp は段階を持ちません)。
 - **Combos**: 候補を「モデル (Models の一覧から選ぶ) + effort」の並びで編集し、並べ替えます。`接続 | モデル` ごとの cooldown の表も、このページで見えます。
-- **Toolsets**: 「中身」(prompt・skill・MCP)、「承認」(既定のプリセット)、「委譲」(委譲先とチームの枠 `Team frame`。どちらも未設定なら畳んで一文だけ出します) の 3 節。Skills mode とタグは「詳細」にあります。MCP、prompt、skill を改名すると、`toolsets` の参照も同じ書き込みで更新します。
+- **Toolsets**: `Default approval` で既定の承認プリセットを選び、`Prompts`、`Skills`、`MCP servers`、`Hands work to` の各一覧で使う項目を編集します。子からの自動再開や子の実行時間の上限は `When it hands work off` で設定します。skill の渡し方は `Advanced` の `Skills reach it as` で選びます。MCP、prompt、skill を改名すると、`toolsets` の参照も同じ書き込みで更新します。
 - **Places**: 機械 (Host または Child)、隔離の有無、既定の `cwd`、`roots`。`Browse…` は、すでにある `roots` の内側だけをたどれます。最初の `roots` はパスを入力します。
-- **タグ**: MCP、prompt、skill、toolset、alias に自由なタグを付けられます。1 件は 1〜32 文字で、カンマと制御文字は使えません。1 項目に 16 件まで付けられ、大文字小文字を区別せず重複を除きます。各一覧でタグによる絞り込みとグループ分けができます。タグは `config.yml` ではなくデータベースに保存するため、`config.yml` のバックアップには含まれません。`config.yml` を手で編集して alias 名を変えると、タグは付け直しになります。
+- **タグ**: MCP、prompt、skill、toolset、alias に自由なタグを付けられます。1 件は 1〜32 文字で、カンマと制御文字は使えません。1 項目に 16 件まで付けられ、大文字小文字を区別せず重複を除きます。タグ付きの項目がある一覧は `# タグ名` ごとにまとまります。複数のタグを持つ項目は該当する各グループに出て、タグのない項目は末尾の `# untagged` に出ます。タグは `config.yml` ではなくデータベースに保存するため、`config.yml` のバックアップには含まれません。`config.yml` を手で編集して alias 名を変えると、タグは付け直しになります。
 
 ### 委譲 (v2.2)
 
@@ -517,7 +543,7 @@ toolsets:
 - 各一覧は名前で書きます。`"*"` と未知の名前は検証が拒否します。
 - `max_approval` の既定は `edit-auto-ask` です。組み立てる子の承認は、これと同じか、道具の分類ごとに同じか厳しい必要があります。たとえば `ask-all` の枠は `edit-auto-ask` を断り、`edit-auto-ask` の枠は `edit-auto` を通します。
 - 組み立てられるのは、管理者の turn で動く親だけです。Client の turn の親と、API キーで直接つないだ呼び出しは、名前付きの相手だけを頼めます。
-- Console の Toolsets に `Team frame` の編集があります。
+- Console の Toolsets で `Let it set up new children` をオンにすると、子に許可するモデル、toolset、place と承認の上限を編集できます。
 
 - 委譲ツールの `compose.place` を省くと親の place を使います。`team.places` が空なら、親の place だけを選べます。値がある場合は、既定の place もその一覧に含まれている必要があります。
 - `list_agents` の `team.places` では `default` で親の place、`usable` と `note` で Child の接続状態やフォルダの制約を確認できます。`hints` には、組み立てに使える場所がない理由や既定の place が出ます。
@@ -549,17 +575,54 @@ alias に `delegates` か `team` があると、デタッチ実行 (Console の 
 - worktree 付きの `ask_agent` が失敗・取り消しで終わると、MCP は `isError: true` と、`status`・`error`・`worktree` を含む JSON を返します。終了処理自体に失敗した場合、`worktree.error` に理由が入り、確認できなかった `worktree.changed` は `null` になります。
 - Host または Child の再起動で作成記録が失われた worktree はディスクに残ります。実行先のリポジトリで `git worktree list` と `git branch --list 'kotoyose/*'` を実行すると、残ったパスとブランチを確認できます。
 
+**子の寿命**
+
+- `ask_agent` (同期) の子は、親の turn の中で待ちます。親の turn が終わる、または取り消されると、子も取り消されます。
+- `start_agent` (非同期) の子は、親の会話に属し、親の turn をまたいで動き続けます。どの turn の親からも、同じ会話の子を `agent_status` / `cancel_agent` で扱えます。親の turn を止めても、非同期の子は止まりません。止めるには Console のパネルか `cancel_agent` を使います。
+- 親の会話を削除すると、その会話の非同期の子もすべて取り消します。
+
 **上限と取り消し**
 
-- 親の turn ごとに、同時 4 件、1 時間に 32 件までです。API キーで直接つなぐ場合は、非同期の子が同時 4 件までです。
-- 親の turn が終わる、または取り消されると、子はすべて取り消されます。結果は終了から 1 時間で捨てます。
+- 会話ごとに、同時に動く子は 4 件、1 時間に始められる子は 60 件までです。API キーで直接つなぐ場合は、非同期の子が同時 4 件までで、1 時間あたりの上限はありません。
+- 非同期の子の実行時間は、子の alias の `timeout_seconds`、なければ 60 分までです。承認待ちの時間は数えません。上限を過ぎた子は、理由付きで取り消されます。`ask_agent` の子と親の turn は、これまでどおり alias の `timeout_seconds` に従います。
+- 終わった子の結果は、メモリ上では終了から 1 時間で捨てます。そのあとも、同じ会話の `agent_status` は記録から状態と結果を返します。
+- `agent_status` に `wait_seconds` (最大 300) を渡すと、子が終わるか時間が来るまで待って返します。
+
+**自動の再開**
+
+- 非同期の子が終わる (完了・失敗・取り消し) と、Kotoyose は親の会話を自動で起こします。親が手すきならすぐ、turn の最中ならその turn のあとに 1 回の turn で始め、ほぼ同時に終わった子はまとめて渡します。
+- 親には `<agent-notification>` の形で `task-id`、`agent`、`conversation-id`、`status`、結果 (`<result>`) または理由 (`<error>`) を渡します。結果は 8,000 文字で切り、続きは `agent_status` で読めると添えます。
+- 自動で起こすのは、管理者 (Console) の会話だけです。API キーで直接つないだ呼び出しには起きる親がいないので、結果は `agent_status` で読みます。
+- オーナーが送信したときに渡していない通知があれば、別の turn は立てず、そのメッセージの前に通知を添えて 1 回の turn にします。パネルから止めた子は起こさず、通知を次の送信に添えます。
+- オーナーの発言なしに続けて起こす回数は、既定で 30 回です。上限に達すると起こさず、通知は次の送信に添えます。会話に出る区切りの行で返信を促します。
+- 親の turn が失敗するなどで起こせなかったときも、通知は渡さないまま残し、次の送信に添えます。理由は区切りの行に出ます。
+
+`background` で、親の toolset (または flat な alias) ごとに調整できます。`compose` の子は toolset の値を引き継ぎます。flat な alias の `background` は YAML だけで編集します。toolset の `background` は Toolsets の編集画面に出ます。
+
+```yaml
+toolsets:
+  lead:
+    delegates: [reviewer]
+    background:
+      auto_wake: 30        # 連続で起こす回数。0 で自動では起こさない (0〜200)
+      timeout_minutes: 60  # 非同期の子の実行時間の既定 (1〜1440)。alias の timeout_seconds が優先
+```
 
 **Console での見え方**
 
-- 委譲した子は、親のチャットの中に入れ子の行で出ます。子のセッションはサイドバーには出ず、親の行から開きます。子の本文と道具の出力は親には写りません。
-- 子の承認は、親のチャットで答えます。承認カードの題は `writer: Bash` のように子の名前で始まります。
+- 委譲した子は、親のチャットの中に入れ子の行で出ます。親の turn が終わったあとも、状態は更新されます。子のセッションはサイドバーには出ず、親の行から開きます。子の本文と道具の出力は親には写りません。
+- チャットの右に開閉できる Agents パネルがあり、その会話で動いている子と、親に渡していない終わった子を出します。動いている子は経過時間と状態を出し、`Stop` で止められます。ヘッダーのボタンに動いている子の数が出て、承認待ちがあるとパネルが自動で開きます。幅の狭い画面では上に重なる引き出しになります。
+- サイドバーでは、裏で子が動いている会話に印と人数が付きます。
+- 自動で始まった turn は、吹き出しではなく区切りの行で始まります。Monitor (Executions / Usage / ダッシュボード) では `Auto` の印が付きます。
+- 子の承認は、親の turn が動いていれば親のチャットで答えます。親が手すきのときは Agents パネルで答えます。承認カードの題は `writer: Bash` のように子の名前で始まります。
 - 親が使う委譲の道具 (`kotoyose` MCP) は、親の承認プリセットに関係なく確認なしで使えます。子の実行は委譲先・枠・上限と、子の側の承認で守ります。
 - 組み立てた子の行にある `Save as alias` で、その組み合わせを Aliases の編集に引き継ぎ、alias として保存できます。MCP の道具は設定を書きません。
+
+**再起動したとき**
+
+- Host が再起動すると、動いていた子は理由付き (Host の再起動) で取り消された扱いになります。起動のあと、親に渡していない非同期の子の記録 (7 日以内) があれば、会話ごとに 1 回、親を自動で起こします。同時に起こす会話は 4 件までで、連続の回数にも数えます。
+- 親が Child のマシンで動く会話は、Child の再接続を最長 10 分待ちます。過ぎたら起こさず、通知は次の送信に添えます。
+- 止まった子の続きは、親が `conversation_id` を渡して頼み直せます。v2.4 より前の子の記録では起こしません。
 
 **Claude Code から使う**
 
@@ -606,7 +669,7 @@ Child の設定画面の Providers から Claude、Codex、Grok、Cursor、Antig
 Windows では Antigravity のログインを疑似コンソール (ConPTY) で実行します。
 画面でログインに失敗した場合や、CLI が画面からのログインに対応しない場合は、端末で実行するコマンドを表示します。
 
-`kotoyose-child-app` v2.3.0 は Pure Rust の子機です。
+`kotoyose-child-app` v2.4.0 は Pure Rust の子機です。
 Windows インストーラーは 14 MB で、Python の同梱はありません。
 Host に `KOTOYOSE_CHILD_PORT=8443` を設定すると、`:8443` の mTLS WebSocket リスナーが有効になります。
 必要に応じて `KOTOYOSE_CHILD_BIND` で bind 先を制限します。
@@ -637,7 +700,7 @@ Linux 隔離実行は `bwrap` の `--unshare-all --share-net --cap-drop ALL` を
 filesystem・認証情報・PID・IPC は隔離しますが、provider API へ HTTPS 接続するためネットワークは Host と共有します。
 必要な binary/tool を厳密な読み取り専用 bind で公開し、Host secret を除外します。
 `Surface::Full` の明示認可に加え、Child unrestricted 実行では子機側の承認も検査します。
-`/admin/settings` と `/admin/config` は secret をマスクし、`output_guard` は出力中の secret を除去します。
+`GET /admin/config` と `PUT /admin/settings/provider-order` のレスポンスは secret をマスクし、`output_guard` は出力中の secret を除去します。
 脆弱性は [Security policy](../SECURITY.md) に従って非公開で報告してください。
 
 ## 開発時の検証
@@ -660,7 +723,7 @@ KOTOYOSE_SMOKE_PASSWORD=<管理パスワード> node tests/smoke/console-smoke.m
 `KOTOYOSE_SMOKE_USER` (既定 `kotoyose-service`)、`KOTOYOSE_SMOKE_CHAT_ALIAS` (`--chat-alias` 省略時の alias、未指定時は先頭の alias)、`KOTOYOSE_SMOKE_CHAT_TIMEOUT_MS` (既定 `120000`)、`PLAYWRIGHT_NODE_MODULES` (`playwright` を含むディレクトリ、既定 `npm root -g`)、`CHROME_PATH` (既定 `/usr/bin/google-chrome`) で環境に合わせます。
 対象サーバーには、alias が使う prompt、prompt を 2 つ以上持つ alias、MCP サーバーが 1 つ以上、および Chat 用の alias が必要です。
 
-Child UI の smoke test は、ローカルのモックサーバーを自動で起動し、Chrome のヘッドレスモードで 4 画面の描画と、未保存の Workspace から移動する際の確認ダイアログを検証します。
+Child UI の smoke test は、ローカルのモックサーバーを自動で起動し、Chrome のヘッドレスモードで Overview の状態表示、Providers の詳細とログイン状態の更新、Child 名メニューから開く Settings、Folders の未保存変更を残して移動する際の確認ダイアログを検証します。
 リポジトリのルートから手で実行します。Playwright と Chrome の指定には上と同じ環境変数を使います。
 
 ```sh

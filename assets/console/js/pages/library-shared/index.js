@@ -11,12 +11,14 @@ import { SAVED, entityForm, entityHash, entityPage } from "../../components/enti
 import { field, textInput } from "../../components/form.js";
 import { pathField } from "../../components/path-picker.js";
 import { statusChip } from "../../components/badge.js";
-import { loadTagsByName, tagsField } from "../../components/tags-field.js";
+import { loadTagsByName, tagChips } from "../../components/tags-field.js";
 import { pathText } from "../../components/list.js";
 import { createSettingsDisclosure } from "../../components/peek.js";
+import { descriptionField } from "../../components/settings-parts.js";
 import { errorLine, notice } from "../../components/states.js";
 import { usageSection } from "../../components/used-by.js";
-import { loadSourcesData, skillInstalledFromSection, sourceChip } from "../sources/badges.js";
+import { sourceTooltip } from "../sources/model.js";
+import { loadSourcesData, skillInstalledFromSection } from "../sources/badges.js";
 import { contentPane } from "./content-pane.js";
 
 /** `#/<kind>/<name>` */
@@ -52,8 +54,8 @@ export async function loadLibraryStatus(kind) {
   }
 }
 
-/** Right-hand marks of a list row: file count (skills), problems, source chip, then Managed / Linked. */
-export function libraryRowMeta(entry, item, sourceView = null) {
+/** Right-hand marks of a list row: file count (skills), problems, then Managed / Linked. */
+export function libraryRowMeta(entry, item) {
   const mode = item?.mode ? (item.mode === "linked" ? "Linked" : "Managed") : modeLabel(entry);
   const files = typeof item?.file_count === "number"
     ? el("span", { class: "mono small muted" }, `${item.file_count} ${item.file_count === 1 ? "file" : "files"}`)
@@ -62,7 +64,6 @@ export function libraryRowMeta(entry, item, sourceView = null) {
     files,
     item?.mode === "linked" && item.exists === false ? statusChip({ tone: "negative", label: "Missing file" }) : null,
     item?.missing_content ? statusChip({ tone: "warning", label: "No content" }) : null,
-    sourceChip(sourceView),
     el("span", { class: "chip" }, mode),
   ];
 }
@@ -126,9 +127,9 @@ async function detailPanel({ main, context, options, name, entry, sourceView = n
   }
   if (!main.isConnected) return null;
 
-  const description = textInput(entry.description ?? "", { "aria-label": "Description" }, { mono: false });
+  const description = descriptionField(entry.description);
   const describeChanged = () => description.value !== (entry.description ?? "");
-  const tagList = tagsField(options.tagKind, name, tags.byName?.[name] ?? [], { error: tags.error });
+  const tagList = tagChips(options.tagKind, name, tags.byName?.[name] ?? [], { error: tags.error, suggestions: Object.values(tags.byName || {}).flat() });
   // The saved name: a rename that succeeded moves it, so a retry after a failed tag save does not rename again.
   let current = name;
   let isDirty = () => false;
@@ -155,14 +156,12 @@ async function detailPanel({ main, context, options, name, entry, sourceView = n
     name,
     renamable: true,
     className: "library-detail",
-    beside: [field("Description", description, { wide: true })],
+    header: { description, badge: modeChip(configured), tags: tagList },
     lead: detailNotices(entry, options),
     notice: flash,
-    requireChanges: true,
-    isChanged: () => describeChanged() || pane.isDirty() || tagList.isChanged(),
+    isChanged: () => describeChanged() || pane.isDirty() || current !== name,
     sections: [
       entry.mode === "linked" ? linkedBlock({ kind, name, entry, options, isDirty: () => isDirty(), refresh }) : null,
-      tagList.node,
       sourceView || source ? skillInstalledFromSection(sourceView, source) : null,
       files,
       pane.node,
@@ -178,9 +177,10 @@ async function detailPanel({ main, context, options, name, entry, sourceView = n
       if (pane.isDirty()) await pane.save();
       const described = describeChanged();
       if (described) {
-        const text = description.value.trim();
-        await put(current, configured.path ? { path: configured.path, description: text || null } : { description: text || null });
-        entry.description = description.value;
+        const draft = description.value;
+        const text = draft.trim() || null;
+        await put(current, configured.path ? { path: configured.path, description: text } : { description: text });
+        entry.description = draft;
       }
       if (target !== current) {
         const from = current;
@@ -204,13 +204,13 @@ async function detailPanel({ main, context, options, name, entry, sourceView = n
   });
   isDirty = editorForm.isDirty;
   pane.onChange(() => editorForm.tracker.notify());
-  return { body: editorForm.form, isDirty: editorForm.isDirty, badge: modeChip(configured) };
+  return { body: editorForm.form, isDirty: editorForm.isDirty };
 }
 
 function newEntryPanel({ context, options, storage, tags }) {
   const { kind } = options;
-  const tagList = tagsField(options.tagKind, null, [], { error: tags.error });
-  const description = textInput("", { "aria-label": "Description" }, { mono: false });
+  const tagList = tagChips(options.tagKind, null, [], { error: tags.error, suggestions: Object.values(tags.byName || {}).flat() });
+  const description = descriptionField("");
   const content = codeEditor({ value: "", language: "markdown", ariaLabel: "Content", rows: 12 });
   if (options.contentPlaceholder) content.node.setAttribute("placeholder", options.contentPlaceholder);
   const path = textInput("", { placeholder: options.linkPlaceholder });
@@ -223,12 +223,13 @@ function newEntryPanel({ context, options, storage, tags }) {
     ],
   });
   const linked = () => Boolean(path.value.trim());
+  const badge = modeChip(null);
   const { form, isDirty } = entityForm({
     name: null,
     namePlaceholder: options.namePlaceholder,
-    beside: [field("Description", description, { wide: true })],
+    header: { description, badge, tags: tagList },
     lead: [storage === "memory" ? notice(MEMORY_PAGE_WARNING) : null],
-    sections: [contentField, tagList.node, link.details],
+    sections: [contentField, link.details],
     back: `#/${kind}`,
     refresh: context.refresh,
     save: async (target) => {
@@ -240,7 +241,13 @@ function newEntryPanel({ context, options, storage, tags }) {
       return { hash: libraryHash(kind, target) };
     },
   });
-  form.addEventListener("input", () => { contentField.hidden = linked(); });
+  const syncMode = () => {
+    const isLinked = linked();
+    contentField.hidden = isLinked;
+    badge.textContent = isLinked ? "Linked" : "Managed";
+  };
+  form.addEventListener("input", syncMode);
+  form.addEventListener("change", syncMode);
   return { body: form, isDirty };
 }
 
@@ -285,17 +292,18 @@ export async function libraryPage(main, context, options) {
     newLabel: options.newLabel,
     singular: options.singular,
     items: entries,
-    listTitle: `All ${kind}`,
     emptyText: options.emptyText,
-    emptyAction: true,
     notices: [storage === "memory" ? notice(MEMORY_PAGE_WARNING) : null],
     tagKind: options.tagKind,
     tagsByName: tags.byName,
-    row: (name, entry) => ({
-      sub: entry.description || (entry.path ? pathText(entry.path) : null),
-      meta: libraryRowMeta(entry, status?.items?.[name], sourcesData?.lookup(kind, name) || null),
-    }),
-    badge: (_name, entry) => modeChip(entry),
+    row: (name, entry) => {
+      const marks = libraryRowMeta(entry, status?.items?.[name]);
+      const mode = marks.pop().textContent;
+      const summary = [entry.description || entry.path, ...marks.map((mark) => mark?.textContent),
+        sourceTooltip(sourcesData?.lookup(kind, name))]
+        .filter(Boolean).join(" · ");
+      return { sub: summary || null, aside: mode };
+    },
     showLoading: true,
     editor: async ({ name, isNew, present }) => {
       if (isNew) return newEntryPanel({ context, options, storage, tags });

@@ -156,19 +156,18 @@ test("skills_list_shows_source_chip", async () => {
   const rowOf = (name) => main.all("a").find((node) => node.attributes.href === `#/skills/${name}`);
 
   const pdfRow = rowOf("pdf");
-  assert.match(pdfRow.textContent, /GitHub · v1\.2 @ abc1234/);
-  assert.match(pdfRow.textContent, /Update available/);
+  assert.match(pdfRow.getAttribute("title") || "", /GitHub · v1\.2 @ abc1234/);
+  assert.match(pdfRow.getAttribute("title") || "", /abc1234 · Update available/);
   assert.match(pdfRow.textContent, /Managed/);
-  const warnChip = pdfRow.all("span").find((node) => node.className.includes("is-warning"));
-  assert.ok(warnChip, "available update chip uses warning tone");
+
 
   const localRow = rowOf("local-kit");
-  assert.match(localRow.textContent, /Local · sha256:1234abcd/);
-  assert.doesNotMatch(localRow.textContent, /Update available/);
+  assert.match(localRow.getAttribute("title") || "", /Local · sha256:1234abcd/);
+  assert.doesNotMatch(localRow.getAttribute("title") || "", /Update available/);
   assert.match(localRow.textContent, /Managed/);
 
   const manualRow = rowOf("manual");
-  assert.doesNotMatch(manualRow.textContent, /GitHub|Local|npm|Marketplace|Update available/);
+  assert.doesNotMatch(manualRow.getAttribute("title") || "", /GitHub|Local|npm|Marketplace|Update available/);
   assert.match(manualRow.textContent, /Managed/);
 
   // Skill detail shows read-only "Installed from" with link to Sources; untracked skill does not.
@@ -193,78 +192,100 @@ test("skills_list_shows_source_chip", async () => {
 test("mcp_page_installed_from_saves_origin", async () => {
   reset();
   api.sources = async () => sampleSourcesPayload();
-  const putCalls = [];
-  const deleteCalls = [];
+  const writes = [];
   const refreshes = [];
-  api.putMcpOrigin = async (name, origin) => {
-    putCalls.push([name, origin]);
-    return {
-      source: {
-        id: "src-new", origin, kind: "declared",
-        label: origin.kind === "npm" ? `npm:${origin.package}` : `github:${origin.repo}`,
-        version: origin.version || origin.reference || null,
-      },
-    };
+  let failBody = false;
+  let failOrigin = false;
+  api.putMcp = async (name, body) => {
+    writes.push(["mcp", name, body]);
+    if (failBody) throw new ApiError(422, "definition rejected");
   };
-  api.deleteMcpOrigin = async (name) => { deleteCalls.push(name); return { status: "ok" }; };
+  api.putMcpOrigin = async (name, origin) => {
+    writes.push(["origin", name, origin]);
+    if (failOrigin) throw new ApiError(422, "origin rejected");
+  };
+  api.deleteMcpOrigin = async (name) => { writes.push(["clear", name]); };
 
-  // MCP list shows source chips for imported and declared MCPs.
   const main = await mount(renderMcps, mcpsConfig, []);
   const rowOf = (name) => main.all("a").find((node) => node.attributes.href === `#/mcps/${name}`);
-  assert.match(rowOf("imported-mcp").textContent, /GitHub · v1\.2 @ abc1234/);
-  assert.match(rowOf("imported-mcp").textContent, /Update available/);
-  assert.match(rowOf("declared-mcp").textContent, /npm · 1\.0\.0/);
-  assert.match(rowOf("declared-mcp").textContent, /Update available/);
-  assert.doesNotMatch(rowOf("plain-mcp").textContent, /GitHub|npm|Update available/);
+  await flush();
+  const imported = rowOf("imported-mcp");
+  assert.equal(imported.all("span").find((node) => node.className === "row-title").textContent, "imported-mcp");
+  assert.doesNotMatch(imported.textContent, /GitHub|Update available/);
+  assert.ok(!imported.all("span").some((node) => node.className.includes("source-chip")));
+  assert.match(imported.getAttribute("title"), /GitHub · v1\.2 @ abc1234 · Update available/);
+  assert.match(rowOf("declared-mcp").getAttribute("title"), /npm · 1\.0\.0 · Update available/);
+  assert.doesNotMatch(rowOf("plain-mcp").getAttribute("title"), /GitHub|npm|Update available/);
 
-  // Untracked MCP: Save npm origin, verify outer MCP form stays clean, then Clear, then save GitHub origin.
   await mount(renderMcps, mcpsConfig, ["plain-mcp"], { refresh: async () => { refreshes.push(true); } });
-  const outerSave = button("Save changes");
+  const form = panel().all("form")[0];
+  const header = form.children[0];
+  assert.equal(header.className, "editor-header");
+  const outerSave = button("Save", header);
+  const unsaved = header.all("span").find((node) => node.className === "unsaved");
+  const submit = () => form.fire("submit", { preventDefault() {} });
+  assert.deepEqual(buttons(form).filter((node) => node.textContent === "Save"), [outerSave]);
   assert.equal(outerSave.disabled, true);
   assert.equal(button("Clear").hidden, true, "Clear is hidden before an origin exists");
 
   await type(input("Package"), "@modelcontextprotocol/server-filesystem");
   await type(input("Version"), "1.0.0");
-  assert.equal(outerSave.disabled, true, "editing Installed from does not mark MCP editor dirty");
+  assert.equal(outerSave.disabled, false);
+  assert.equal(unsaved.hidden, false);
+  // The definition changes too, so the first save writes it before the origin.
+  await type(input("URL"), "https://plain.example/v2/mcp");
+  const body = { ...mcpsConfig.mcps["plain-mcp"], url: "https://plain.example/v2/mcp" };
+  const mcpWrite = ["mcp", "plain-mcp", body];
+  const npmWrite = ["origin", "plain-mcp",
+    { kind: "npm", package: "@modelcontextprotocol/server-filesystem", version: "1.0.0" }];
 
-  await button("Save").fire("click");
-  await flush();
-  assert.deepEqual(putCalls, [
-    ["plain-mcp", { kind: "npm", package: "@modelcontextprotocol/server-filesystem", version: "1.0.0" }],
-  ]);
+  failBody = true;
+  await submit();
+  assert.match(header.textContent, /definition rejected/);
+  assert.deepEqual(writes.splice(0), [mcpWrite], "a failed definition write stops the origin write");
+  failBody = false;
+  failOrigin = true;
+  await submit();
+  assert.match(header.textContent, /origin rejected/);
+  assert.equal(outerSave.disabled, false);
+  assert.equal(unsaved.hidden, false);
+  assert.deepEqual(writes.splice(0), [mcpWrite, npmWrite]);
+  assert.equal(refreshes.length, 0);
+  failOrigin = false;
+  await submit();
+  assert.deepEqual(writes.splice(0), [npmWrite], "the retry completes the origin save");
   assert.equal(refreshes.length, 1);
-  assert.equal(button("Clear").hidden, false, "Clear becomes visible after saving");
+  assert.equal(unsaved.hidden, true);
+  assert.equal(button("Clear").hidden, false);
 
-  await button("Clear").fire("click");
+  await button("Clear").click();
   await flush();
-  assert.deepEqual(deleteCalls, ["plain-mcp"]);
+  assert.equal(unsaved.hidden, false);
+  assert.deepEqual(writes, [], "Clear is staged until the header Save");
+  await button("Undo clear").click();
+  await flush();
+  assert.equal(unsaved.hidden, true);
+  await button("Clear").click();
+  await flush();
+  await submit();
+  assert.deepEqual(writes.splice(0), [["clear", "plain-mcp"]], "the definition is already saved, so only the origin is cleared");
   assert.equal(refreshes.length, 2);
   assert.equal(button("Clear").hidden, true);
 
-  // Switch Kind to GitHub, validate bad repo, then save valid GitHub origin with token secret.
   await chooseSelect(input("Kind"), "github");
   await type(input("Repository"), "not-a-repo");
-  await button("Save").fire("click");
-  await flush();
-  assert.equal(putCalls.length, 1, "invalid repo is rejected before calling API");
-  assert.match(panel().textContent, /owner\/repo/i);
+  await submit();
+  assert.deepEqual(writes.splice(0), [], "invalid repo is rejected before any write");
+  assert.match(header.textContent, /owner\/repo/i);
 
   await type(input("Repository"), "acme/mcp-server");
   await type(input("Version"), "v2.1.0");
   await chooseSelect(input("Token secret"), "gh-token");
-  await button("Save").fire("click");
-  await flush();
-  assert.deepEqual(putCalls.at(-1), [
-    "plain-mcp",
+  await submit();
+  assert.deepEqual(writes, [[
+    "origin", "plain-mcp",
     { kind: "github", repo: "acme/mcp-server", reference: "v2.1.0", token_secret: "gh-token" },
-  ]);
-
-  // Save / Clear API errors stay visible and re-enable controls.
-  api.putMcpOrigin = async () => { throw new ApiError(422, "origin rejected"); };
-  await button("Save").fire("click");
-  await flush();
-  assert.match(panel().textContent, /origin rejected/);
-  assert.equal(button("Save").disabled, false);
+  ]]);
 
   // Existing declared MCP pre-fills the form and offers Clear.
   await mount(renderMcps, mcpsConfig, ["declared-mcp"]);
@@ -280,23 +301,20 @@ test("mcp_page_installed_from_saves_origin", async () => {
   assert.match(importedView.textContent, /Installed from/);
   assert.match(importedView.textContent, /github:acme\/toolkit\/skills@v1\.2/);
   assert.ok(importedView.all("a").some((node) => node.attributes.href === "#/sources/src-gh"));
-  assert.ok(!buttons(importedView).some((node) => node.textContent === "Save"));
+  assert.deepEqual(buttons(importedView).filter((node) => node.textContent === "Save"), [button("Save", importedView)]);
   assert.ok(!buttons(importedView).some((node) => node.textContent === "Clear"));
 
   // Direct call to installedFromSection takes explicit source (no WeakMap side channel).
   const directImported = installedFromSection({
-    name: "custom",
     view: { source_id: "src-gh", label: "github:acme/toolkit", version: "v1.0", update: null },
     source: { id: "src-gh", kind: "imported", label: "github:acme/toolkit", version: "v1.0" },
     secrets: ["gh-token"],
-    onSaved: async () => {},
-  });
+  }).node;
   assert.match(directImported.textContent, /github:acme\/toolkit/);
   assert.ok(directImported.all("a").some((node) => node.attributes.href === "#/sources/src-gh"));
   assert.ok(!buttons(directImported).some((node) => node.textContent === "Save"));
 
   const directDeclared = installedFromSection({
-    name: "custom-decl",
     view: { source_id: "src-decl", label: "npm:@mcp/direct@2.0.0", version: "2.0.0", update: null },
     source: {
       id: "src-decl",
@@ -304,8 +322,7 @@ test("mcp_page_installed_from_saves_origin", async () => {
       origin: { kind: "npm", package: "@mcp/direct", version: "2.0.0" },
     },
     secrets: ["gh-token"],
-    onSaved: async () => {},
-  });
+  }).node;
   assert.equal(input("Package", directDeclared).value, "@mcp/direct");
   assert.equal(input("Version", directDeclared).value, "2.0.0");
   assert.equal(button("Clear", directDeclared).hidden, false);
@@ -395,7 +412,8 @@ test("pages_render_without_sources_endpoint", async () => {
 
   await mount(renderMcps, mcpsConfig, ["plain-mcp"]);
   assert.doesNotMatch(panel().textContent, /Installed from/);
-  assert.ok(!buttons(panel()).some((node) => node.textContent === "Save" || node.textContent === "Clear"));
+  assert.equal(button("Save").disabled, true);
+  assert.ok(!buttons(panel()).some((node) => node.textContent === "Clear"));
 });
 
 test("mcp_page_loads_sources_in_parallel_without_delaying_list", async () => {
@@ -410,11 +428,11 @@ test("mcp_page_loads_sources_in_parallel_without_delaying_list", async () => {
   assert.ok(rowOf("plain-mcp"));
   assert.doesNotMatch(main.textContent, /Draft MCP servers|GitHub ·|npm ·/);
 
-  // Once /admin/sources arrives, row source chips and drafts appear.
+  // Once /admin/sources arrives, row source tooltips and drafts appear.
   resolveSources(sampleSourcesPayload());
   await flush();
-  assert.match(rowOf("imported-mcp").textContent, /GitHub · v1\.2 @ abc1234/);
-  assert.match(rowOf("declared-mcp").textContent, /npm · 1\.0\.0/);
+  assert.match(rowOf("imported-mcp").getAttribute("title"), /GitHub · v1\.2 @ abc1234/);
+  assert.match(rowOf("declared-mcp").getAttribute("title"), /npm · 1\.0\.0/);
   assert.match(main.textContent, /Draft MCP servers/);
   assert.match(main.textContent, /fs/);
 

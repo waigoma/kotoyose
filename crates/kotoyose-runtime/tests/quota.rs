@@ -261,6 +261,29 @@ fn claude_usage_errors_and_login_markers_do_not_leak() {
 }
 
 #[test]
+fn grok_billing_without_usage_percent_reads_as_zero_for_the_current_period() {
+    let r = parse_grok_billing(&json!({"subscription_tier":"SuperGrok Lite","config":{
+        "currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2027-01-01T09:00:00+09:00"},
+        "prepaidBalance":{"val":0}}}));
+    assert_eq!(r.quota.len(), 1);
+    assert_eq!(r.quota[0].window, "7d");
+    assert_eq!(r.quota[0].used_percent, 0.0);
+    assert_eq!(
+        r.quota[0].resets_at.as_deref(),
+        Some("2027-01-01T00:00:00+00:00")
+    );
+}
+
+#[test]
+fn grok_billing_with_invalid_usage_percent_and_current_period_has_no_window() {
+    let r = parse_grok_billing(&json!({"config":{
+        "creditUsagePercent":true,
+        "currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2027-01-01T09:00:00+09:00"}
+    }}));
+    assert!(r.quota.is_empty());
+}
+
+#[test]
 fn grok_number_and_val_billing_and_invalid_percent() {
     for percent in [json!(31.125), json!({"val":31.125})] {
         let r = parse_grok_billing(

@@ -29,6 +29,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(console::login_page).post(console::login_submit),
         )
         .route("/admin/login/console.css", get(console::login_css))
+        .route("/admin/login/favicon.svg", get(console::login_favicon))
         .route("/admin/logout", post(console::logout))
         .route("/admin/session", get(console::session_info))
         .route("/admin/ui", get(console::admin_ui))
@@ -88,6 +89,26 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/admin/machine", get(admin_api::machine))
         .route(
+            "/admin/host-update",
+            get(crate::routes::admin_host_update::view),
+        )
+        .route(
+            "/admin/host-update/check",
+            post(crate::routes::admin_host_update::check),
+        )
+        .route(
+            "/admin/host-update/download",
+            post(crate::routes::admin_host_update::download),
+        )
+        .route(
+            "/admin/host-update/apply",
+            post(crate::routes::admin_host_update::apply),
+        )
+        .route(
+            "/admin/host-update/cancel",
+            post(crate::routes::admin_host_update::cancel),
+        )
+        .route(
             "/v1/mcp",
             post(mcp_server::post)
                 .get(mcp_server::method_not_allowed)
@@ -97,6 +118,18 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/v1/chat/completions", post(chat::client))
         .route("/admin/chat/completions", post(chat::admin))
+        .route(
+            "/admin/chat/conversation-agents/{*conversation_key}",
+            get(crate::routes::chat_agents::conversation),
+        )
+        .route(
+            "/admin/chat/agents",
+            get(crate::routes::chat_agents::summary),
+        )
+        .route(
+            "/admin/chat/agents/{task_id}/cancel",
+            post(crate::routes::chat_agents::cancel),
+        )
         .route("/admin/chat/turns", get(crate::routes::turns::list))
         .route(
             "/admin/chat/turns/{turn_id}/events",
@@ -169,10 +202,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/admin/connections/refresh", post(admin_providers::refresh))
         .route("/admin/tools", get(admin_providers::tools))
-        .route(
-            "/admin/settings",
-            get(admin_providers::settings).put(admin_providers::put_settings),
-        )
         .route(
             "/admin/settings/skill-limits",
             get(admin_skill_limits::get).put(admin_skill_limits::put),

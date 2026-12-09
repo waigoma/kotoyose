@@ -59,10 +59,10 @@ a:hover { color: #6fd3c3; }
   position: sticky;
   top: 0;
   height: 100vh;
-  overflow-y: auto;
 }
 
 .sidebar-bar {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -77,6 +77,10 @@ a:hover { color: #6fd3c3; }
   flex-direction: column;
   gap: 20px;
   flex: 1 1 auto;
+  min-height: 0;
+}
+.sidebar-drawer > nav {
+  overflow-y: auto;
 }
 
 .brand {
@@ -89,12 +93,10 @@ a:hover { color: #6fd3c3; }
   font-size: 16px;
 }
 
-.brand-ring {
-  width: 10px;
-  height: 10px;
-  border-radius: 5px;
-  border: 2px solid var(--accent);
-}
+.brand-mark { width: 20px; height: 20px; flex: none; }
+.brand-mark-k { stroke: var(--brand-k); }
+.brand-mark-mirrored { stroke: var(--brand-mirrored); }
+.brand-mark-dot { fill: var(--brand-dot); }
 
 .nav-section { display: flex; flex-direction: column; gap: 6px; }
 /* 見出しは上の群から離し、自分の項目に近づける (上 20 > 下 6)。 */
@@ -143,30 +145,17 @@ a:hover { color: #6fd3c3; }
 .nav-link[aria-current="page"] .nav-count { color: var(--accent); }
 
 .sidebar-foot {
+  flex: none;
   margin-top: auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
-.sidebar-session {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 0 0 12px;
-  border-top: 1px solid var(--hairline);
-}
-.sidebar-user {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--text-3);
-  overflow-wrap: anywhere;
-}
-.sidebar-user-name {
-  color: var(--text-2);
-}
-.sidebar-signout {
-  flex: none;
+.sidebar-settings-title {
+  padding: 0 12px;
+  margin-top: 16px;
+  font-size: 16px;
+  font-weight: 600;
 }
 
 /* ── main and page chrome ─────────────────────────── */
@@ -181,10 +170,6 @@ a:hover { color: #6fd3c3; }
   flex-direction: column;
   gap: 24px;
 }
-.main--wide {
-  max-width: 1440px;
-}
-
 @media (max-width: 900px) {
   /* One column: the sidebar band keeps its own height and main takes the rest of a short page. */
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
@@ -226,6 +211,9 @@ a:hover { color: #6fd3c3; }
     overflow-y: auto;
     box-shadow: 0 16px 32px rgba(0, 0, 0, 0.45);
   }
+  .sidebar-drawer > nav {
+    overflow-y: visible;
+  }
   .sidebar .nav-section-label {
     margin-top: 12px;
   }
@@ -233,4 +221,83 @@ a:hover { color: #6fd3c3; }
     margin-top: 8px;
   }
   .main { padding: 16px; }
+}
+
+.entity-split {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 760px);
+  gap: 32px;
+  align-items: start;
+}
+.entity-list-pane {
+  --bg: var(--page);
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  overflow-x: hidden;
+  padding-inline-end: 12px;
+  border-inline-end: 1px solid var(--hairline);
+}
+.entity-list-search {
+  display: grid;
+  gap: 8px;
+}
+.entity-detail-pane { position: relative; min-width: 0; }
+.entity-split-notices { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.entity-split-notices:has(> .hint:only-child:empty) { display: none; }
+.detail-back { display: none; }
+
+.main--wide {
+  max-width: 1440px;
+}
+
+@media (min-width: 1600px) {
+  .main { max-width: 1480px; }
+  /* Declared after the base rule so it wins: the wide page stays at least as wide as .main. */
+  .main--wide { max-width: 1600px; }
+  .entity-split { grid-template-columns: 280px minmax(0, 1120px); }
+}
+
+@media (min-width: 960px) {
+  .main--split {
+    height: 100dvh;
+    overflow: hidden;
+  }
+  .main--split > .entity-split-extra,
+  .main--split > .entity-split-notices {
+    max-height: 33%;
+    overflow-y: auto;
+  }
+  .entity-split {
+    flex: 1;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+  }
+  .entity-list-pane,
+  .entity-detail-pane {
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .entity-list-pane { align-content: start; }
+  .entity-list-pane > .entity-search,
+  .entity-list-pane > .entity-list-search {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--bg);
+  }
+}
+
+@media (width < 960px) {
+  .entity-split { grid-template-columns: minmax(0, 1fr); }
+  .entity-list-pane {
+    overflow: clip visible;
+    padding-inline-end: 0;
+    border: 0;
+  }
+  .entity-split:not(.has-selection) .entity-detail-pane,
+  .entity-split.has-selection .entity-list-pane { display: none; }
+  .detail-back { display: inline-block; margin-bottom: 12px; }
 }

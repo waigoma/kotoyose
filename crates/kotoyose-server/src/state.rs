@@ -32,6 +32,8 @@ use crate::auth::{AdminAuthConfig, AdminSessionStore};
 /// Runtime と transport の共有状態を保持する。
 /// `RwLock` は async ハンドラから待つため tokio のロックを使う。
 pub struct AppState {
+    pub host_update: Arc<crate::host_update::HostUpdate>,
+    pub work: Arc<crate::work_gauge::WorkGauge>,
     pub(crate) login_sessions: crate::routes::admin_login::LoginSessions,
     pub(crate) mcp_status: RwLock<crate::routes::mcp_status::StatusCache>,
     pub(crate) mcp_check_slots: tokio::sync::Semaphore,
@@ -171,6 +173,17 @@ impl AppState {
         )));
         let sessions = Arc::new(SessionRepository::new(pool.clone()));
         Arc::new(Self {
+            host_update: Arc::new(crate::host_update::HostUpdate::new(
+                crate::host_update::executable(),
+                kotoyose_sources::http::SourceHttp::new(
+                    kotoyose_sources::policy::Endpoints::releases(),
+                    kotoyose_sources::policy::Limits::DEFAULT,
+                ),
+                crate::host_update::REPOSITORY.into(),
+                std::env::var_os("INVOCATION_ID").is_some()
+                    || std::env::var("KOTOYOSE_SUPERVISED").as_deref() == Ok("1"),
+            )),
+            work: Arc::default(),
             login_sessions: Default::default(),
             mcp_status: Default::default(),
             mcp_check_slots: tokio::sync::Semaphore::new(4),
@@ -187,7 +200,7 @@ impl AppState {
             pool_state: Arc::new(RwLock::new(HashMap::new())),
             drivers,
             turns: Arc::new(crate::turns::TurnRegistry::with_approvals(approvals)),
-            delegation: Arc::default(),
+            delegation: Arc::new(crate::delegation::Delegation::new(sessions.clone())),
             self_url: std::sync::OnceLock::new(),
             config: Arc::new(RwLock::new(config)),
             config_path,

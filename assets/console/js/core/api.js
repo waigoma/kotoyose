@@ -47,7 +47,7 @@ function redirectToLogin() {
   location.assign(`/admin/login?next=${encodeURIComponent(next)}`);
 }
 
-async function sendFetch(method, path, { accept = "application/json", headers = {}, body = undefined, raw = undefined, signal = null } = {}) {
+async function sendFetch(method, path, { accept = "application/json", headers = {}, body = undefined, raw = undefined, signal = null, redirectOnUnauthorized = true } = {}) {
   const init = {
     method,
     credentials: "same-origin",
@@ -69,7 +69,7 @@ async function sendFetch(method, path, { accept = "application/json", headers = 
     throw new ApiError(0, "Could not reach the server.");
   }
   if (response.status === 401) {
-    redirectToLogin();
+    if (redirectOnUnauthorized) redirectToLogin();
     throw new ApiError(401, "Authentication required");
   }
   return response;
@@ -90,6 +90,7 @@ async function request(method, path, body, options = {}) {
     body,
     raw: options.raw,
     signal: options.signal,
+    redirectOnUnauthorized: options.redirectOnUnauthorized,
   });
   const data = await parseJsonSafe(response);
   if (!response.ok) throw new ApiError(response.status, describeDetail(response.status, data), data);
@@ -114,10 +115,14 @@ export const api = {
   session: () => request("GET", "/admin/session"),
   logout: () => request("POST", "/admin/logout"),
   reloadConfig: () => request("POST", "/admin/reload"),
-  settings: () => request("GET", "/admin/settings"),
   config: () => request("GET", "/admin/config"),
   tools: () => request("GET", "/admin/tools"),
   machine: () => request("GET", "/admin/machine"),
+  hostUpdate: (options) => request("GET", "/admin/host-update", undefined, options),
+  hostUpdateCheck: () => request("POST", "/admin/host-update/check"),
+  hostUpdateDownload: () => request("POST", "/admin/host-update/download"),
+  hostUpdateApply: (interrupt = false) => request("POST", "/admin/host-update/apply", { interrupt }),
+  hostUpdateCancel: () => request("POST", "/admin/host-update/cancel"),
   poolState: () => request("GET", "/admin/pools/state"),
   apiKeys: () => request("GET", "/admin/api-keys"),
   clients: () => request("GET", "/admin/clients"),
@@ -128,7 +133,6 @@ export const api = {
   refreshAllConnections: ({ async: asyncMode = false } = {}) =>
     request("POST", asyncMode ? "/admin/connections/refresh?async=1" : "/admin/connections/refresh", {}),
   browse: (path) => request("GET", path ? `/admin/browse?path=${enc(path)}` : "/admin/browse"),
-  saveSettings: (body) => request("PUT", "/admin/settings", body),
   skillLimits: () => request("GET", "/admin/settings/skill-limits"),
   saveSkillLimits: (limits) => request("PUT", "/admin/settings/skill-limits", limits),
   saveProviderOrder: (providerOrder) => request("PUT", "/admin/settings/provider-order", { provider_order: providerOrder }),
@@ -247,6 +251,9 @@ export const api = {
   bumpProviderDeclarationVersion: (id, payload) => request("POST", `/admin/provider-declarations/${enc(id)}/bump-version`, payload),
   deleteProviderDeclaration: (id) => request("DELETE", `/admin/provider-declarations/${enc(id)}`),
   decideChatApproval: (requestId, decision) => request("POST", `/admin/chat/approvals/${enc(requestId)}`, { decision }),
+  conversationAgents: (key) => request("GET", `/admin/chat/conversation-agents/${enc(key)}`),
+  agentsSummary: () => request("GET", "/admin/chat/agents"),
+  cancelAgent: (taskId) => request("POST", `/admin/chat/agents/${enc(taskId)}/cancel`),
   chatTurns: () => request("GET", "/admin/chat/turns"),
   attachTurn: (turnId, afterSeq = -1, signal = null) => {
     const seq = Number.isFinite(Number(afterSeq)) ? Number(afterSeq) : -1;

@@ -29,6 +29,7 @@ const NOT_A_DELEGATE: &str = "Not a delegate of this agent";
 #[derive(Default)]
 struct Script {
     seen: Mutex<Vec<TurnRequest>>,
+    request_approval: Arc<tokio::sync::Notify>,
 }
 
 fn task_of(request: &TurnRequest) -> String {
@@ -50,9 +51,24 @@ impl AgentDriver for Script {
     async fn run_turn(&self, request: TurnRequest) -> Result<TurnStream, RuntimeError> {
         let task = task_of(&request);
         let approvals = request.approvals.clone();
+        let timeout = Duration::from_secs(request.timeout_seconds);
+        let request_approval = self.request_approval.clone();
         self.seen.lock().unwrap().push(request);
         Ok(Box::pin(async_stream::stream! {
-            if task == "hang" {
+            if task == "deadline" {
+                // 秘匿処理の保留分を超える出力で preflight を完了させる。
+                yield TurnEvent::TextDelta { text: "working ".repeat(128), block: None };
+                let error = kotoyose_runtime::drivers::run_with_turn_deadline(
+                    std::future::pending::<()>(), timeout, approvals.as_deref(),
+                ).await.unwrap_err();
+                yield error.event_with_message(error.to_string());
+            } else if task == "finish-later" {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                yield TurnEvent::TextDelta { text: format!("ok:{task}"), block: None };
+                yield done();
+            } else if task == "silent" {
+                futures_util::future::pending::<()>().await;
+            } else if task == "hang" {
                 yield TurnEvent::TextDelta { text: "working".into(), block: None };
                 futures_util::future::pending::<()>().await;
             } else if let Some(count) = task.strip_prefix("tools:") {
@@ -68,7 +84,11 @@ impl AgentDriver for Script {
                 }
                 yield TurnEvent::TextDelta { text: "secret child text".into(), block: None };
                 yield done();
-            } else if task == "approve" {
+            } else if matches!(task.as_str(), "approve" | "approve-later") {
+                if task == "approve-later" {
+                    yield TurnEvent::TextDelta { text: "working ".repeat(128), block: None };
+                    request_approval.notified().await;
+                }
                 let approvals = approvals.expect("approvals are on");
                 let (event, pending) = approvals.request("tool", "Run a command", "execute").unwrap();
                 yield event;
@@ -133,6 +153,10 @@ fn harness() -> Harness {
 
 /// YAML を差し替えてから設定を読む。
 fn harness_with(edit: impl FnOnce(&str) -> String) -> Harness {
+    harness_with_auth(edit, None)
+}
+
+fn harness_with_auth(edit: impl FnOnce(&str) -> String, token: Option<String>) -> Harness {
     let root = tempfile::tempdir().unwrap();
     for dir in ["a", "b"] {
         std::fs::create_dir(root.path().join(dir)).unwrap();
@@ -146,7 +170,7 @@ fn harness_with(edit: impl FnOnce(&str) -> String) -> Harness {
         config,
         None,
         StoragePool::memory(),
-        AdminAuthConfig::new("admin", None),
+        AdminAuthConfig::new("admin", token),
         None,
         drivers,
     );
@@ -186,6 +210,8 @@ impl Harness {
                 context_breakdown: None,
                 requested_pool: None,
                 origin_child: false,
+                turn_origin: None,
+                wake_notices: None,
             },
             lease,
             |mut cancel, _| {
@@ -652,6 +678,40 @@ async fn ask_targets_child_alias_via_child_hub() {
 }
 
 #[tokio::test]
+async fn child_preset_carries_the_request_timeout() {
+    let h = harness();
+    let (outbox, mut inbox) = tokio::sync::mpsc::channel(8);
+    h.state.child_hub.register_child("gpu", outbox);
+    let hub = h.state.child_hub.clone();
+    let remote = tokio::spawn(async move {
+        let turn = inbox.recv().await.unwrap();
+        assert_eq!(turn.kind, "turn");
+        assert_eq!(turn.payload["preset"]["timeout_seconds"], 3600);
+        hub.handle_incoming_frame(
+            "gpu",
+            kotoyose_protocol::Frame {
+                stream: turn.stream,
+                kind: "result".into(),
+                payload: json!({"text": "from child", "finish_reason": "stop"}),
+            },
+        )
+        .await
+        .unwrap();
+    });
+    let parent = h.parent("parent", false);
+    let caller = parent.caller();
+    let task = h.start(&caller, named("remote", "go")).await.unwrap();
+    let result = h
+        .state
+        .delegation
+        .status(&caller, task["task_id"].as_str().unwrap(), Some(WAIT))
+        .await
+        .unwrap();
+    assert_eq!(result["text"], "from child");
+    remote.await.unwrap();
+}
+
+#[tokio::test]
 async fn start_status_cancel_lifecycle() {
     let h = harness();
     let parent = h.parent("parent", false);
@@ -660,14 +720,14 @@ async fn start_status_cancel_lifecycle() {
     let id = started["task_id"].as_str().unwrap();
     let key = started["conversation_id"].as_str().unwrap();
     assert_eq!(
-        h.state.delegation.status(&caller, id).unwrap(),
+        h.state.delegation.status(&caller, id, None).await.unwrap(),
         json!({"task_id": id, "status": "running", "conversation_id": key})
     );
     let cancelled = h.state.delegation.cancel(&caller, id).await.unwrap();
     assert_eq!(cancelled["status"], "cancelled");
     // 終了後も結果を保つ。取り消しの再実行も同じ状態を返す。
     assert_eq!(
-        h.state.delegation.status(&caller, id).unwrap()["status"],
+        h.state.delegation.status(&caller, id, None).await.unwrap()["status"],
         "cancelled"
     );
     assert_eq!(
@@ -678,9 +738,12 @@ async fn start_status_cancel_lifecycle() {
     // 完了した子は本文を保つ。
     let quick = h.start(&caller, named("worker", "quick")).await.unwrap();
     let quick_id = quick["task_id"].as_str().unwrap();
-    until(|| h.state.delegation.status(&caller, quick_id).unwrap()["status"] == "completed").await;
     assert_eq!(
-        h.state.delegation.status(&caller, quick_id).unwrap()["text"],
+        h.state
+            .delegation
+            .status(&caller, quick_id, Some(WAIT))
+            .await
+            .unwrap()["text"],
         "ok:quick"
     );
     // 他の主体の task は存在しないものとして扱う。
@@ -688,7 +751,8 @@ async fn start_status_cancel_lifecycle() {
     assert_eq!(
         h.state
             .delegation
-            .status(&other.caller(), id)
+            .status(&other.caller(), id, None)
+            .await
             .unwrap_err()
             .0,
         "Unknown task"
@@ -721,17 +785,17 @@ async fn fifth_concurrent_child_is_refused() {
 }
 
 #[tokio::test]
-async fn thirty_third_start_in_hour_is_refused() {
+async fn sixty_first_start_in_hour_is_refused() {
     let h = harness();
     let parent = h.parent("parent", false);
-    for index in 0..32 {
+    for index in 0..60 {
         h.ask(&parent.caller(), named("worker", &format!("n{index}")))
             .await
             .unwrap();
     }
     assert_eq!(
         error(h.ask(&parent.caller(), named("worker", "last")).await),
-        "Too many agents were started in the last hour (limit 32)."
+        "Too many agents were started in the last hour (limit 60)."
     );
 }
 
@@ -771,7 +835,7 @@ async fn parent_cancel_cancels_sync_child_and_frees_lock() {
 }
 
 #[tokio::test]
-async fn parent_end_cancels_async_children() {
+async fn parent_end_leaves_async_children_running_for_the_next_turn() {
     let h = harness();
     let parent = h.parent("parent", false);
     let ids: Vec<String> = {
@@ -787,13 +851,36 @@ async fn parent_end_cancels_async_children() {
     };
     h.until_running(2).await;
     assert!(h.state.turns.cancel(&parent.turn.turn_id));
-    h.until_running(0).await;
+    until(|| parent.grant.is_revoked()).await;
+    let next = h.parent("parent", false);
     for id in &ids {
         assert_eq!(
-            h.state.delegation.status(&parent.caller(), id).unwrap()["status"],
+            h.state
+                .delegation
+                .status(&next.caller(), id, None)
+                .await
+                .unwrap()["status"],
+            "running"
+        );
+        assert_eq!(
+            h.state.delegation.cancel(&next.caller(), id).await.unwrap()["status"],
             "cancelled"
         );
     }
+    h.until_running(0).await;
+    // 新しい grant でも同じ主体の子会話を継続できる。
+    let status = h
+        .state
+        .delegation
+        .status(&next.caller(), &ids[0], None)
+        .await
+        .unwrap();
+    let mut resume = named("reader", "resume");
+    resume.conversation_id = Some(status["conversation_id"].as_str().unwrap().to_owned());
+    assert_eq!(
+        h.ask(&next.caller(), resume).await.unwrap()["text"],
+        "ok:resume"
+    );
 }
 
 #[tokio::test]
@@ -823,7 +910,7 @@ async fn read_children_share_cwd_writers_exclude() {
     // 先の子には影響しない。別フォルダなら同時に書ける。
     let id = first["task_id"].as_str().unwrap();
     assert_eq!(
-        h.state.delegation.status(&caller, id).unwrap()["status"],
+        h.state.delegation.status(&caller, id, None).await.unwrap()["status"],
         "running"
     );
     assert_eq!(h.state.delegation.running(), 4);
@@ -946,3 +1033,330 @@ async fn continue_only_own_child_conversation() {
 mod delegation_tail;
 
 mod delegation_b1;
+
+#[tokio::test]
+async fn async_child_without_alias_timeout_gets_60_minutes() {
+    let h = harness();
+    let parent = h.parent("parent", false);
+    h.start(&parent.caller(), named("worker", "go"))
+        .await
+        .unwrap();
+    until(|| !h.script.requests().is_empty()).await;
+    assert_eq!(h.script.requests()[0].timeout_seconds, 3600);
+}
+
+#[tokio::test]
+async fn async_child_uses_its_alias_timeout_when_set() {
+    let h = harness_with(|yaml| {
+        yaml.replace("model: m-worker,", "model: m-worker, timeout_seconds: 120,")
+    });
+    let parent = h.parent("parent", false);
+    h.start(&parent.caller(), named("worker", "go"))
+        .await
+        .unwrap();
+    until(|| !h.script.requests().is_empty()).await;
+    assert_eq!(h.script.requests()[0].timeout_seconds, 120);
+}
+
+#[tokio::test]
+async fn toolset_timeout_minutes_changes_the_default() {
+    let h = harness_with(|yaml| {
+        yaml.replace(
+            "  coding:\n",
+            "  coding:\n    background: {timeout_minutes: 10}\n",
+        )
+    });
+    let parent = h.parent("parent", false);
+    h.start(&parent.caller(), named("worker", "go"))
+        .await
+        .unwrap();
+    until(|| !h.script.requests().is_empty()).await;
+    assert_eq!(h.script.requests()[0].timeout_seconds, 600);
+}
+
+#[tokio::test]
+async fn sync_child_and_parent_keep_300() {
+    use kotoyose_server::turn_start::{TurnStart, start_turn};
+    let h = harness();
+    let turn = start_turn(
+        h.state.clone(),
+        TurnStart {
+            owner: "admin".into(),
+            policy: None,
+            conversation_key: "direct-parent".into(),
+            body: serde_json::from_value(json!({
+                "model": "boss", "messages": [{"role": "user", "content": "parent"}]
+            }))
+            .unwrap(),
+            approvals: false,
+            origin: TurnOrigin::Direct,
+            default_timeout_seconds: None,
+        },
+    )
+    .await
+    .unwrap();
+    turn.wait_end().await;
+    let parent = h.parent("parent", false);
+    h.ask(&parent.caller(), named("worker", "go"))
+        .await
+        .unwrap();
+    assert_eq!(
+        h.script
+            .requests()
+            .iter()
+            .map(|req| req.timeout_seconds)
+            .collect::<Vec<_>>(),
+        [300, 300]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timed_out_child_reports_the_limit() {
+    let h = harness();
+    let parent = h.parent("parent", false);
+    let caller = parent.caller();
+    let task = h.start(&caller, named("worker", "deadline")).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3601)).await;
+    let snapshot = h
+        .state
+        .delegation
+        .status(&caller, task["task_id"].as_str().unwrap(), Some(WAIT))
+        .await
+        .unwrap();
+    assert_eq!(snapshot["status"], "cancelled", "{snapshot}");
+    assert!(snapshot["error"].as_str().unwrap().contains("60 minutes"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_preflight_timeout_is_not_reported_as_the_limit() {
+    let h = harness();
+    let parent = h.parent("parent", false);
+    let caller = parent.caller();
+    let task = h.start(&caller, named("worker", "silent")).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(301)).await;
+    let snapshot = h
+        .state
+        .delegation
+        .status(&caller, task["task_id"].as_str().unwrap(), Some(WAIT))
+        .await
+        .unwrap();
+    assert_eq!(snapshot["status"], "failed");
+    assert!(!snapshot["error"].as_str().unwrap().contains("minutes"));
+}
+
+#[tokio::test]
+async fn a_finished_async_child_queues_its_result_for_the_parent() {
+    let h = harness();
+    let parent = h.parent("notice-parent", false);
+    let child = h
+        .start(&parent.caller(), named("reader", "finished"))
+        .await
+        .unwrap();
+    h.until_running(0).await;
+    assert!(
+        h.state
+            .delegation
+            .take_notices("admin", "other")
+            .commit()
+            .is_empty()
+    );
+    let notices = h
+        .state
+        .delegation
+        .take_notices("admin", "notice-parent")
+        .commit();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].task_id, child["task_id"]);
+    assert_eq!(notices[0].label, "reader");
+    assert_eq!(notices[0].text, "ok:finished");
+}
+
+#[tokio::test]
+async fn owner_cancel_stops_the_agent_without_waking_the_parent() {
+    use axum::{body::Body, http::Request};
+    use kotoyose_server::turn_start::{StartFailure, TurnStart, try_start_turn};
+    use tower::ServiceExt;
+
+    let h = harness();
+    let parent = h.parent("owner-stop", false);
+    let child = h
+        .start(&parent.caller(), named("reader", "hang"))
+        .await
+        .unwrap();
+    let task_id = child["task_id"].as_str().unwrap();
+    let start = |origin| TurnStart {
+        owner: "admin".into(),
+        policy: None,
+        conversation_key: "owner-stop".into(),
+        body: serde_json::from_value(json!({
+            "model": "boss", "messages": [{"role":"user","content":"owner send"}]
+        }))
+        .unwrap(),
+        approvals: false,
+        origin,
+        default_timeout_seconds: None,
+    };
+    assert!(matches!(
+        try_start_turn(h.state.clone(), start(TurnOrigin::Wake { chain: 1 })).await,
+        Err(StartFailure::Busy)
+    ));
+
+    let response = kotoyose_server::build_router(h.state.clone())
+        .oneshot(
+            Request::post(format!(
+                "http://localhost/admin/chat/agents/{task_id}/cancel"
+            ))
+            .header("origin", "http://localhost")
+            .header("x-kotoyose-admin", "1")
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body["status"], "cancelled");
+    assert_eq!(body["error"], "Cancelled by the owner.");
+    h.until_running(0).await;
+    let record = h
+        .state
+        .sessions
+        .find_delegation(task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.metadata["cancel_reason"], "Cancelled by the owner.");
+    assert!(record.metadata.get("delivered_at").is_none());
+
+    assert!(h.state.turns.cancel(&parent.turn.turn_id));
+    parent.turn.wait_end().await;
+    assert!(matches!(
+        try_start_turn(h.state.clone(), start(TurnOrigin::Wake { chain: 1 })).await,
+        Err(StartFailure::NothingToDeliver)
+    ));
+    assert_eq!(h.state.turns.list("admin").len(), 1);
+
+    let next = try_start_turn(h.state.clone(), start(TurnOrigin::Direct))
+        .await
+        .unwrap();
+    next.wait_end().await;
+    let record = h
+        .state
+        .sessions
+        .find_by_id(next.meta.interaction_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        record.metadata["wake_notices"],
+        json!([{"task_id":task_id,"agent":"reader","status":"cancelled"}])
+    );
+    assert!(
+        record.metadata["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<error>Cancelled by the owner.</error>")
+    );
+}
+
+#[tokio::test]
+async fn an_owner_stop_of_the_child_turn_notifies_the_next_send_without_waking() {
+    use axum::{body::Body, http::Request};
+    use kotoyose_server::turn_start::{StartFailure, TurnStart, try_start_turn};
+    use tower::ServiceExt;
+
+    let h = harness();
+    let parent = h.parent("child-turn-stop", false);
+    let child = h
+        .start(&parent.caller(), named("reader", "hang"))
+        .await
+        .unwrap();
+    let task_id = child["task_id"].as_str().unwrap();
+    let child_turn = h
+        .state
+        .turns
+        .find_by_conversation("admin", child["conversation_id"].as_str().unwrap())
+        .unwrap();
+    assert!(
+        h.state
+            .turns
+            .list("admin")
+            .iter()
+            .all(|turn| turn.turn_id != child_turn.turn_id)
+    );
+    let start = |origin| TurnStart {
+        owner: "admin".into(),
+        policy: None,
+        conversation_key: "child-turn-stop".into(),
+        body: serde_json::from_value(json!({
+            "model": "boss", "messages": [{"role":"user","content":"owner send"}]
+        }))
+        .unwrap(),
+        approvals: false,
+        origin,
+        default_timeout_seconds: None,
+    };
+    let response = kotoyose_server::build_router(h.state.clone())
+        .oneshot(
+            Request::post(format!(
+                "http://localhost/admin/chat/turns/{}/cancel",
+                child_turn.turn_id
+            ))
+            .header("origin", "http://localhost")
+            .header("x-kotoyose-admin", "1")
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 202);
+    h.until_running(0).await;
+    let record = h
+        .state
+        .sessions
+        .find_delegation(task_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.metadata["cancel_reason"], "Cancelled by the owner.");
+    assert!(record.metadata.get("delivered_at").is_none());
+
+    assert!(h.state.turns.cancel(&parent.turn.turn_id));
+    parent.turn.wait_end().await;
+    assert!(matches!(
+        try_start_turn(h.state.clone(), start(TurnOrigin::Wake { chain: 1 })).await,
+        Err(StartFailure::NothingToDeliver)
+    ));
+    let next = try_start_turn(h.state.clone(), start(TurnOrigin::Direct))
+        .await
+        .unwrap();
+    next.wait_end().await;
+    let record = h
+        .state
+        .sessions
+        .find_by_id(next.meta.interaction_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        record.metadata["wake_notices"],
+        json!([{"task_id":task_id,"agent":"reader","status":"cancelled"}])
+    );
+    assert!(
+        record.metadata["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<error>Cancelled by the owner.</error>")
+    );
+}
+
+#[path = "delegation_wake/mod.rs"]
+mod delegation_wake;
+
+#[path = "delegation_tail/chat_agents.rs"]
+mod chat_agents;

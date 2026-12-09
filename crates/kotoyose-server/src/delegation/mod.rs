@@ -4,13 +4,20 @@ mod grants;
 mod guidance;
 mod worktrees;
 pub(crate) use target::add_parent_place;
+mod console;
 mod locks;
 mod mirror;
+mod notices;
+mod recover;
+pub use recover::recover;
+mod wake;
+pub use wake::TurnSettings;
 mod target;
 mod tasks;
 
 pub use grants::{Caller, GRANT_PREFIX, Grant, GrantSpec};
-pub use tasks::TaskStatus;
+pub use notices::{Notice, TakenNotices, prepend_notices, render_notices};
+pub use tasks::{CancelReason, TaskStatus};
 
 pub(crate) use grants::GrantChannel;
 
@@ -18,7 +25,7 @@ use self::{
     grants::Scope,
     locks::{LockGuard, LockKey, Locks},
     mirror::Mirror,
-    target::{Resolved, named_names, resolve},
+    target::{Resolved, background_of, named_names, resolve},
     tasks::{Book, Mode, Task},
 };
 use crate::{
@@ -36,12 +43,16 @@ use kotoyose_domain::{
     delegation::{Target, agent_cards},
 };
 use kotoyose_protocol::ChatCompletionRequest;
+use kotoyose_storage::{InteractionRecord, SessionRepository, StoragePool, sessions::meta};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex},
     time::Duration,
 };
+
+/// `agent_status` が子の終了を待つ上限。
+const STATUS_WAIT_MAX: Duration = Duration::from_secs(300);
 
 /// `cancel_agent` が子の終了を待つ上限。
 const CANCEL_WAIT: Duration = Duration::from_secs(10);
@@ -83,14 +94,83 @@ pub struct AgentCall {
 }
 
 /// 委譲サービス。`AppState` が 1 つ持つ。
-#[derive(Default)]
 pub struct Delegation {
+    sessions: Arc<SessionRepository>,
     grants: Mutex<HashMap<String, Arc<Grant>>>,
     book: Mutex<Book>,
     locks: Arc<Locks>,
+    notices: Mutex<notices::NoticeQueue>,
+    // 配送済みの確認・子の登録と、削除時の配送抑止を直列化する。
+    delivery_barrier: tokio::sync::Mutex<()>,
+    wakes: Mutex<HashMap<(String, String), wake::WakeState>>,
+}
+
+impl Default for Delegation {
+    fn default() -> Self {
+        Self::new(Arc::new(SessionRepository::new(StoragePool::memory())))
+    }
 }
 
 impl Delegation {
+    pub(crate) fn new(sessions: Arc<SessionRepository>) -> Self {
+        Self {
+            sessions,
+            grants: Mutex::default(),
+            book: Mutex::default(),
+            locks: Arc::default(),
+            notices: Mutex::default(),
+            delivery_barrier: tokio::sync::Mutex::default(),
+            wakes: Mutex::default(),
+        }
+    }
+
+    /// 会話予約の保持中に、通知を抑止してから子を取り消す。
+    pub async fn forget_conversation(
+        &self,
+        state: &AppState,
+        owner: &str,
+        key: &str,
+    ) -> kotoyose_storage::error::Result<()> {
+        let _barrier = self.delivery_barrier.lock().await;
+        state
+            .sessions
+            .suppress_children_of(owner, key, chrono::Utc::now())
+            .await?;
+        let conversation = (owner.into(), key.into());
+        let scope = Scope::Conversation {
+            owner: owner.into(),
+            key: key.into(),
+        };
+        let mut book = self.book.lock().unwrap();
+        self.notices.lock().unwrap().forget(conversation.clone());
+        self.wakes.lock().unwrap().remove(&conversation);
+        for task in book
+            .tasks_in(&scope)
+            .into_iter()
+            .filter(|task| task.is_running())
+        {
+            task.cancel_for(CancelReason::ConversationDeleted);
+        }
+        book.forget_conversations(&scope);
+        self.clear_forgotten_when_idle(&book, &scope);
+        Ok(())
+    }
+
+    /// 子の登録と同じ台帳ロックの下で、再利用可能になった会話の削除フラグを外す。
+    fn clear_forgotten_when_idle(&self, book: &Book, scope: &Scope) {
+        if let Scope::Conversation { owner, key } = scope
+            && !book.has_running_in(scope)
+        {
+            self.notices.lock().unwrap().clear_forgotten(owner, key);
+        }
+    }
+
+    fn remove_unstarted(&self, task: &Task) {
+        let mut book = self.book.lock().unwrap();
+        book.remove(&task.id);
+        self.clear_forgotten_when_idle(&book, &task.scope);
+    }
+
     /// 親 turn から決まる値で grant を発行する。委譲された子 turn には発行せず `None`。
     pub fn issue(&self, spec: GrantSpec) -> Option<Arc<Grant>> {
         self.issue_via(spec, GrantChannel::Loopback)
@@ -118,18 +198,16 @@ impl Delegation {
         });
     }
 
-    /// grant を失効させ、その grant の実行中の子をすべて取り消す。
+    /// grant を失効させ、その grant の実行中の同期の子を取り消す。
     pub fn revoke(&self, token: &str) {
         let Some(grant) = self.grants.lock().unwrap().remove(token) else {
             return;
         };
         grant.revoke();
-        let scope = Scope::Grant(token.to_owned());
-        let mut book = self.book.lock().unwrap();
-        for task in book.running_in(&scope) {
-            task.cancel();
+        let children = self.book.lock().unwrap().running_sync_for_grant(token);
+        for task in children {
+            task.cancel_for(CancelReason::ParentTurnEnded);
         }
-        book.forget_scope(&scope);
     }
 
     /// 有効な grant を返す。失効後・未発行のトークンは `None`。
@@ -140,16 +218,6 @@ impl Delegation {
             .get(token)
             .filter(|grant| !grant.is_revoked())
             .cloned()
-    }
-
-    /// 新しい子の会話を主体に結び付ける。失効済みの grant には残さない。失効は旗を立ててから
-    /// 対応表を掃除するので、旗が先なら登録しない。登録が先なら失効側の掃除が消す。
-    fn remember_conversation(&self, key: String, scope: Scope, grant: Option<&Grant>) {
-        let mut book = self.book.lock().unwrap();
-        if grant.is_some_and(Grant::is_revoked) {
-            return;
-        }
-        book.register_conversation(key, scope);
     }
 
     /// 実行中の子の数 (全主体)。
@@ -221,25 +289,82 @@ impl Delegation {
         Ok(json!({ "task_id": task.id, "conversation_id": task.conversation_key }))
     }
 
-    pub fn status(&self, caller: &Caller, task_id: &str) -> Result<Value, ToolError> {
-        Ok(self.find(caller, task_id)?.snapshot())
+    /// 子の状態を返す。待ち時間が指定されたら終了を待つ。
+    pub async fn status(
+        &self,
+        caller: &Caller,
+        task_id: &str,
+        wait: Option<Duration>,
+    ) -> Result<Value, ToolError> {
+        let task = match self.find(caller, task_id).await? {
+            FoundTask::Live(task) => task,
+            FoundTask::Recorded(record) => {
+                self.suppress_in(Some(caller.scope()), task_id).await;
+                return Ok(record);
+            }
+        };
+        if let Some(wait) = wait {
+            let _ = tokio::time::timeout(wait.min(STATUS_WAIT_MAX), task.wait()).await;
+        }
+        let snapshot = task.snapshot();
+        if snapshot["status"] != "running" {
+            self.suppress_in(Some(caller.scope()), task_id).await;
+        }
+        Ok(snapshot)
     }
 
     /// 子を取り消し、終了を待ってから状態を返す。終了済みの子は状態をそのまま返す。
     pub async fn cancel(&self, caller: &Caller, task_id: &str) -> Result<Value, ToolError> {
-        let task = self.find(caller, task_id)?;
+        let task = match self.find(caller, task_id).await? {
+            FoundTask::Live(task) => task,
+            FoundTask::Recorded(record) => {
+                self.suppress_in(Some(caller.scope()), task_id).await;
+                return Ok(record);
+            }
+        };
         if task.is_running() {
-            task.cancel();
+            task.cancel_for(CancelReason::Tool);
             let _ = tokio::time::timeout(CANCEL_WAIT, task.wait()).await;
         }
-        Ok(task.snapshot())
+        let snapshot = task.snapshot();
+        if snapshot["status"] != "running" {
+            self.suppress_in(Some(caller.scope()), task_id).await;
+        }
+        Ok(snapshot)
     }
 
-    fn find(&self, caller: &Caller, task_id: &str) -> Result<Arc<Task>, ToolError> {
-        self.book
-            .lock()
-            .unwrap()
-            .find(&caller.scope(), task_id)
+    /// オーナーの停止を子の終了理由に反映する。
+    pub(crate) fn cancel_child_turn(&self, turn_id: &str) -> bool {
+        let task = self.book.lock().unwrap().for_turn(turn_id);
+        task.is_some_and(|task| {
+            if !task.is_running() {
+                return false;
+            }
+            task.cancel_for(CancelReason::Owner)
+        })
+    }
+
+    fn find_live(&self, scope: &Scope, task_id: &str) -> Option<Arc<Task>> {
+        self.book.lock().unwrap().find(scope, task_id)
+    }
+
+    /// 台帳の保持期間を過ぎた子は、同じ主体の終了済み記録から復元する。
+    async fn find(&self, caller: &Caller, task_id: &str) -> Result<FoundTask, ToolError> {
+        let scope = caller.scope();
+        if let Some(task) = self.find_live(&scope, task_id) {
+            return Ok(FoundTask::Live(task));
+        }
+        let record = self
+            .sessions
+            .find_delegation(task_id)
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "reading a delegation record failed");
+                ToolError("The task status is unavailable right now".into())
+            })?;
+        record
+            .filter(|record| record_matches(&scope, record) && record.status != "in_progress")
+            .map(|record| FoundTask::Recorded(snapshot_from_record(&record)))
             .ok_or_else(|| ToolError("Unknown task".into()))
     }
 
@@ -250,23 +375,27 @@ impl Delegation {
         call: AgentCall,
         mode: Mode,
     ) -> Result<Arc<Task>, ToolError> {
-        let parent = match caller {
+        let (parent, grant) = match caller {
             Caller::Grant(grant) => {
                 if grant.is_revoked() {
                     return Err(ToolError("This agent's turn has ended".into()));
                 }
-                Some(grant.parent().cloned().ok_or_else(|| {
+                let parent = grant.parent().cloned().ok_or_else(|| {
                     ToolError("The parent turn is not ready for delegation yet".into())
-                })?)
+                })?;
+                (Some(parent), Some(grant.as_ref()))
             }
-            Caller::ApiKey { .. } => None,
+            Caller::ApiKey { .. } => (None, None),
         };
         if call.task.trim().is_empty() {
             return Err(ToolError("task is required".into()));
         }
-        let resolved = {
+        let (resolved, default_timeout_seconds) = {
             let config = state.config.read().await;
-            resolve(&config, caller, &call)?
+            let resolved = resolve(&config, caller, &call)?;
+            let default = (mode == Mode::Async)
+                .then(|| u64::from(background_of(&config, caller).timeout_minutes) * 60);
+            (resolved, default)
         };
         let worktree = match call.workspace {
             Workspace::Shared => None,
@@ -281,26 +410,51 @@ impl Delegation {
             Some(cwd) => Some(checked_cwd(&resolved, cwd).await?),
             None => None,
         };
-        let (conversation_key, existing) = self.conversation(caller, &call)?;
+        let (conversation_key, existing) = self
+            .conversation(caller, call.conversation_id.as_deref())
+            .await?;
         let body = child_body(&resolved, &call, cwd.clone())?;
         let guard = if worktree.is_none() {
             Some(self.lock_workspaces(&resolved, cwd.as_deref()).await?)
         } else {
             None
         };
-        let task = self.book.lock().unwrap().admit(
-            caller.scope(),
-            mode,
-            conversation_key.clone(),
-            state.turns.clone(),
-        )?;
+        let booking = state
+            .work
+            .enter()
+            .map_err(|_| ToolError(crate::work_gauge::Draining::MESSAGE.into()))?;
+        // 失効側は旗を立ててから台帳を見る。登録が先なら失効側が同期の子を取り消す。
+        let task = {
+            let mut book = self.book.lock().unwrap();
+            if grant.is_some_and(Grant::is_revoked) {
+                return Err(ToolError("This agent's turn has ended".into()));
+            }
+            let scope = caller.scope();
+            if let Scope::Conversation { owner, key } = &scope
+                && self.is_forgotten(owner, key)
+            {
+                return Err(ToolError(CancelReason::ConversationDeleted.text()));
+            }
+            let task = book.admit(
+                scope,
+                mode,
+                conversation_key.clone(),
+                state.turns.clone(),
+                grant.map(|grant| grant.token.clone()),
+            )?;
+            let _ = task
+                .presentation
+                .set((resolved.label.clone(), resolved.compose.clone()));
+            task
+        };
         let start = TurnStart {
             policy: caller.policy().cloned(),
             owner: caller.owner().to_owned(),
             conversation_key: conversation_key.clone(),
             body,
             approvals: caller.approvals(),
-            origin: TurnOrigin::Delegated(caller.delegated_from()),
+            origin: TurnOrigin::Delegated(caller.delegated_from(task.id.clone(), mode)),
+            default_timeout_seconds,
         };
         let mirror = Mirror {
             parent,
@@ -309,14 +463,10 @@ impl Delegation {
             conversation_key,
             label: resolved.label.clone(),
             compose: resolved.compose.clone(),
+            mode,
         };
-        let revoked = match caller {
-            Caller::Grant(grant) => Some(grant.clone()),
-            Caller::ApiKey { .. } => None,
-        };
-        // admit より後は、呼び出しが破棄されても最後まで進む別 task で行う。待つ側が破棄されたら
-        // 取り消しだけを立て、起動済みでも起動中でも子は止まり、枠と排他は終了時に戻る。
-        let abandoned = CancelOnDrop(Some(task.clone()));
+        // admit 後は別 task で起動する。会話に属する非同期の子は呼び出しの破棄後も起動を続ける。
+        let abandoned = CancelOnDrop((mode == Mode::Sync || grant.is_none()).then(|| task.clone()));
         let unit = tokio::spawn(run_child(RunChild {
             service: self.clone(),
             state: state.clone(),
@@ -326,8 +476,8 @@ impl Delegation {
             guard,
             resolved,
             worktree,
+            booking,
             register: (!existing).then(|| caller.scope()),
-            revoked,
         }));
         let started = unit.await;
         abandoned.disarm();
@@ -335,21 +485,41 @@ impl Delegation {
             Ok(Ok(())) => Ok(task),
             Ok(Err(error)) => Err(error),
             Err(_) => {
-                self.book.lock().unwrap().remove(&task.id);
+                self.remove_unstarted(&task);
                 Err(ToolError("The agent could not be started".into()))
             }
         }
     }
 
     /// 新しい子の会話キーか、同じ主体が作った会話の継続。他の主体の会話は存在しないものとして扱う。
-    fn conversation(&self, caller: &Caller, call: &AgentCall) -> Result<(String, bool), ToolError> {
-        let Some(key) = &call.conversation_id else {
+    async fn conversation(
+        &self,
+        caller: &Caller,
+        conversation_id: Option<&str>,
+    ) -> Result<(String, bool), ToolError> {
+        let Some(key) = conversation_id else {
             return Ok((format!("delegate-{}", uuid::Uuid::new_v4().simple()), false));
         };
-        let book = self.book.lock().unwrap();
-        match book.conversation_owner(key) {
-            Some(owner) if *owner == caller.scope() => Ok((key.clone(), true)),
-            _ => Err(ToolError("Unknown conversation".into())),
+        let scope = caller.scope();
+        let known = self.book.lock().unwrap().conversation_owner(key).cloned();
+        let matches = match known {
+            Some(owner) => owner == scope,
+            None => self
+                .sessions
+                .first_conversation_interaction(caller.owner(), key)
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "reading a child conversation failed");
+                    ToolError("The conversation is unavailable right now".into())
+                })?
+                .is_some_and(|record| {
+                    record.metadata[meta::TASK_ID].is_string() && record_matches(&scope, &record)
+                }),
+        };
+        if matches {
+            Ok((key.to_owned(), true))
+        } else {
+            Err(ToolError("Unknown conversation".into()))
         }
     }
 
@@ -376,6 +546,62 @@ impl Delegation {
             ))
         })
     }
+}
+
+enum FoundTask {
+    Live(Arc<Task>),
+    Recorded(Value),
+}
+
+/// 同じ owner でも API キーと親会話では委譲の主体が異なる。
+fn record_matches(scope: &Scope, record: &InteractionRecord) -> bool {
+    let owner = record.api_key_name.as_deref();
+    let kind = record.metadata[meta::SCOPE].as_str();
+    match scope {
+        Scope::Conversation { owner: name, key } => {
+            owner == Some(name)
+                && kind == Some("grant")
+                && record.metadata["parent_conversation_key"].as_str() == Some(key)
+        }
+        Scope::Key(name) => owner == Some(name) && kind == Some("api_key"),
+    }
+}
+
+/// 終了済みの interaction を台帳と同じ応答形式へ戻す。
+pub(crate) fn snapshot_from_record(record: &InteractionRecord) -> Value {
+    let restart = (record.error_message.as_deref() == Some(kotoyose_storage::RESTART_REASON))
+        .then(|| CancelReason::HostRestart.text());
+    let cancelled = record.metadata[meta::CANCEL_REASON]
+        .as_str()
+        .or(restart.as_deref());
+    let status = match record.status.as_str() {
+        "completed" => TaskStatus::Completed,
+        _ if cancelled.is_some() => TaskStatus::Cancelled,
+        _ => TaskStatus::Failed,
+    };
+    let mut value = json!({
+        "task_id": record.metadata[meta::TASK_ID],
+        "conversation_id": record.conversation_key,
+        "status": status,
+    });
+    if status == TaskStatus::Completed {
+        value["text"] = json!(record.response.as_deref().unwrap_or_default());
+    } else if let Some(error) = cancelled.or(record.error_message.as_deref()) {
+        value["error"] = json!(error);
+    }
+    if let Some(usage) = record.metadata.get("delegation_usage") {
+        value["usage"] = usage.clone();
+    }
+    if let Some(worktree) = record
+        .metadata
+        .get(meta::WORKTREE)
+        .and_then(Value::as_object)
+    {
+        let mut worktree = worktree.clone();
+        worktree.entry("changed").or_insert(Value::Null);
+        value["worktree"] = Value::Object(worktree);
+    }
+    value
 }
 
 /// 子マシンで cwd が決まらないときの排他の鍵。
@@ -447,7 +673,7 @@ struct RunChild {
     resolved: Resolved,
     worktree: Option<worktrees::Request>,
     register: Option<Scope>,
-    revoked: Option<Arc<Grant>>,
+    booking: crate::work_gauge::WorkGuard,
 }
 
 /// admit 後の起動。失敗したら task を表から外す (枠は戻り、排他は `guard` の破棄で戻る)。
@@ -462,7 +688,7 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
         resolved,
         worktree,
         register,
-        revoked,
+        booking,
     } = run;
     let mut created = None;
     if let Some(request) = worktree {
@@ -473,23 +699,22 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
                     Ok(lock) => guard = Some(lock),
                     Err(error) => {
                         let _ = worktree.finish(&state).await;
-                        service.book.lock().unwrap().remove(&task.id);
+                        service.remove_unstarted(&task);
                         return Err(error);
                     }
                 }
-                if let (Some(child), TurnOrigin::Delegated(from)) =
-                    (worktree.child(), &start.origin)
-                {
-                    start.origin = TurnOrigin::DelegatedChildWorktree {
-                        from: from.clone(),
-                        child: child.to_owned(),
+                if let TurnOrigin::Delegated(from) = start.origin {
+                    start.origin = TurnOrigin::DelegatedWorktree {
+                        from,
+                        child: worktree.child().map(str::to_owned),
+                        worktree: worktree.record(),
                     };
                 }
                 start.body.cwd = Some(cwd);
                 created = Some(worktree);
             }
             Err(error) => {
-                service.book.lock().unwrap().remove(&task.id);
+                service.remove_unstarted(&task);
                 return Err(error);
             }
         }
@@ -501,21 +726,36 @@ async fn run_child(run: RunChild) -> Result<(), ToolError> {
             if let Some(worktree) = created {
                 let _ = worktree.finish(&state).await;
             }
-            service.book.lock().unwrap().remove(&task.id);
+            service.remove_unstarted(&task);
             return Err(error.into());
         }
     };
-    if let Some(scope) = register {
-        service.remember_conversation(conversation_key, scope, revoked.as_deref());
+    let forgotten = {
+        let _barrier = service.delivery_barrier.lock().await;
+        let mut book = service.book.lock().unwrap();
+        let forgotten = matches!(&task.scope, Scope::Conversation { owner, key }
+            if service.is_forgotten(owner, key));
+        if !forgotten && let Some(scope) = register {
+            book.register_conversation(conversation_key, scope);
+        }
+        forgotten
+    };
+    // 削除時の DB 更新に間に合わなかった子も、配送済みにする。
+    if forgotten {
+        service.mark_delivered(std::slice::from_ref(&task.id)).await;
+        task.cancel_for(CancelReason::ConversationDeleted);
     }
-    // 失効と同時に起動した子も取り残さない。失効は旗を立ててから実行中の子を数えるので、
-    // どちらかが必ずこの子を見る。
-    if let Some(grant) = revoked
-        && grant.is_revoked()
-    {
-        task.cancel();
-    }
+    merge_child_metadata(
+        &state.sessions,
+        turn.meta.interaction_id,
+        &json!({
+            "delegation_label": mirror.label,
+            "delegation_compose": mirror.compose,
+        }),
+    )
+    .await;
     task.bind(turn.clone());
+    drop(booking);
     tokio::spawn(follow(task, turn, mirror, guard, state, created));
     Ok(())
 }
@@ -530,7 +770,7 @@ async fn follow(
     worktree: Option<worktrees::Worktree>,
 ) {
     mirror.started();
-    let followed = mirror.follow(&turn).await;
+    let followed = mirror.follow(&task, &turn).await;
     let outcome = turn.wait_end().await;
     // 結果を受け取った呼び出しがすぐ同じフォルダで書く子を起動できるよう、排他は終了の記録より先に外す。
     let worktree = match worktree {
@@ -538,11 +778,92 @@ async fn follow(
         None => None,
     };
     drop(guard);
-    task.finish(outcome, worktree);
-    let status = task
-        .with_ended(|ended| ended.status)
-        .unwrap_or(TaskStatus::Failed);
-    mirror.finished(status, &followed);
+    let ended = task.end_result(outcome, worktree);
+    persist_child_result(
+        &state.sessions,
+        turn.meta.interaction_id,
+        ended.worktree.as_ref(),
+        ended.reason.as_ref(),
+        ended.usage.as_ref(),
+    )
+    .await;
+    let status = ended.status;
+    let limit_reason = ended
+        .reason
+        .as_ref()
+        .filter(|reason| matches!(reason, CancelReason::Timeout { .. }))
+        .map(CancelReason::text);
+    if task.mode == Mode::Sync {
+        state
+            .delegation
+            .suppress_in(Some(task.scope.clone()), &task.id)
+            .await;
+    } else if let Scope::Conversation { owner, key } = &task.scope
+        && owner == crate::ADMIN_OWNER
+    {
+        let wake = !matches!(
+            ended.reason,
+            Some(CancelReason::Owner | CancelReason::HostUpdate)
+        ) && !turn.cancelled_for_update();
+        state.delegation.notify(
+            owner,
+            key,
+            Notice {
+                task_id: task.id.clone(),
+                label: mirror.label.clone(),
+                conversation_id: task.conversation_key.clone(),
+                status,
+                text: ended.text.clone(),
+                error: ended
+                    .reason
+                    .as_ref()
+                    .map(CancelReason::text)
+                    .or_else(|| ended.error.clone()),
+                worktree: ended.worktree.clone(),
+                wake,
+            },
+        );
+        if wake {
+            state.delegation.try_wake(&state, owner, key);
+        }
+    }
+    {
+        let book = state.delegation.book.lock().unwrap();
+        task.publish_end(ended);
+        state
+            .delegation
+            .clear_forgotten_when_idle(&book, &task.scope);
+    }
+    mirror.finished(status, &followed, limit_reason);
+}
+
+/// 再起動後も終了理由・使用量・worktree を同じ形で返せるようにする。
+async fn persist_child_result(
+    sessions: &SessionRepository,
+    id: i64,
+    worktree: Option<&Value>,
+    reason: Option<&CancelReason>,
+    usage: Option<&crate::turns::TurnUsage>,
+) {
+    let mut patch = serde_json::Map::new();
+    if let Some(worktree) = worktree {
+        patch.insert(meta::WORKTREE.into(), worktree.clone());
+    }
+    if let Some(reason) = reason {
+        patch.insert(meta::CANCEL_REASON.into(), json!(reason.text()));
+    }
+    if let Some(usage) = usage {
+        patch.insert("delegation_usage".into(), json!(usage));
+    }
+    if !patch.is_empty() {
+        merge_child_metadata(sessions, id, &Value::Object(patch)).await;
+    }
+}
+
+async fn merge_child_metadata(sessions: &SessionRepository, id: i64, patch: &Value) {
+    if let Err(error) = sessions.merge_interaction_metadata(id, patch).await {
+        tracing::error!(interaction_id = id, %error, "recording delegation metadata failed");
+    }
 }
 
 /// 同期呼び出しが途中で破棄されたとき、子を取り消す。
@@ -557,7 +878,7 @@ impl CancelOnDrop {
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         if let Some(task) = self.0.take() {
-            task.cancel();
+            task.abandon();
         }
     }
 }
@@ -566,6 +887,211 @@ impl Drop for CancelOnDrop {
 mod tests {
     use super::*;
     use crate::routes::chat_turn::TurnOrigin;
+
+    async fn recorded_child(scope: &str, error: Option<&str>) -> Delegation {
+        let sessions = Arc::new(SessionRepository::new(StoragePool::memory()));
+        let id = sessions
+            .record_received(InteractionRecord {
+                conversation_key: Some("delegate-child".into()),
+                api_key_name: Some("alice".into()),
+                metadata: json!({
+                    "agent_origin": "subagent",
+                    "parent_conversation_key": "api-key:alice",
+                    (meta::TASK_ID): "recorded-task",
+                    (meta::SCOPE): scope,
+                    (meta::MODE): "async"
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        if let Some(error) = error {
+            sessions.record_failed(id, error).await.unwrap();
+        } else {
+            sessions
+                .record_completed(id, "result", None, None)
+                .await
+                .unwrap();
+        }
+        Delegation::new(sessions)
+    }
+
+    fn recorded_parent(service: &Delegation, owner: &str) -> Caller {
+        Caller::Grant(
+            service
+                .issue(GrantSpec {
+                    owner: owner.into(),
+                    policy: None,
+                    parent_alias: "boss".into(),
+                    parent_conversation_key: "api-key:alice".into(),
+                    approvals: false,
+                    parent_compose: None,
+                    origin: TurnOrigin::Direct,
+                })
+                .unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn status_falls_back_to_the_record_after_the_book_forgot_the_task() {
+        let service = recorded_child("grant", None).await;
+        let caller = recorded_parent(&service, "alice");
+        let status = service
+            .status(&caller, "recorded-task", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            json!({
+                "task_id": "recorded-task", "conversation_id": "delegate-child",
+                "status": "completed", "text": "result"
+            })
+        );
+        assert_eq!(
+            service.cancel(&caller, "recorded-task").await.unwrap(),
+            status
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restart_failure_reads_as_cancelled_with_a_reason() {
+        let service = recorded_child("grant", Some(kotoyose_storage::RESTART_REASON)).await;
+        let caller = recorded_parent(&service, "alice");
+        let status = service
+            .status(&caller, "recorded-task", None)
+            .await
+            .unwrap();
+        assert_eq!(status["status"], "cancelled");
+        assert_eq!(status["error"], CancelReason::HostRestart.text());
+    }
+
+    #[tokio::test]
+    async fn db_fallback_keeps_api_key_and_conversation_scopes_apart() {
+        for scope in ["grant", "api_key"] {
+            let service = recorded_child(scope, None).await;
+            let grant = recorded_parent(&service, "alice");
+            let key = Caller::ApiKey {
+                name: "alice".into(),
+                policy: Default::default(),
+            };
+            let (allowed, denied) = if scope == "grant" {
+                (grant, key)
+            } else {
+                (key, grant)
+            };
+            assert_eq!(
+                service
+                    .status(&denied, "recorded-task", None)
+                    .await
+                    .unwrap_err()
+                    .0,
+                "Unknown task"
+            );
+            assert_eq!(
+                service
+                    .cancel(&denied, "recorded-task")
+                    .await
+                    .unwrap_err()
+                    .0,
+                "Unknown task"
+            );
+            assert_eq!(
+                service
+                    .status(&allowed, "recorded-task", None)
+                    .await
+                    .unwrap()["status"],
+                "completed"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_child_conversation_can_be_continued_after_a_restart() {
+        let service = recorded_child("grant", None).await;
+        let key = Some("delegate-child");
+        assert_eq!(
+            service
+                .conversation(&recorded_parent(&service, "alice"), key)
+                .await
+                .unwrap(),
+            ("delegate-child".into(), true)
+        );
+        assert_eq!(
+            service
+                .conversation(&recorded_parent(&service, "bob"), key)
+                .await
+                .unwrap_err()
+                .0,
+            "Unknown conversation"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_child_reads_as_cancelled_after_db_fallback() {
+        let service = recorded_child("grant", Some("stopped")).await;
+        let caller = recorded_parent(&service, "alice");
+        let id = service
+            .sessions
+            .find_delegation("recorded-task")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let task = service
+            .book
+            .lock()
+            .unwrap()
+            .admit(
+                caller.scope(),
+                Mode::Sync,
+                "delegate-child".into(),
+                Default::default(),
+                None,
+            )
+            .unwrap();
+        drop(CancelOnDrop(Some(task.clone())));
+        let ended = task.end_result(tasks::tests::outcome(crate::turns::Status::Failed), None);
+        persist_child_result(&service.sessions, id, None, ended.reason.as_ref(), None).await;
+        task.publish_end(ended);
+        assert_eq!(task.snapshot()["status"], "cancelled");
+        let status = service
+            .status(&caller, "recorded-task", None)
+            .await
+            .unwrap();
+        assert_eq!(status["status"], "cancelled");
+        assert_eq!(status["error"], task.snapshot()["error"]);
+    }
+
+    #[tokio::test]
+    async fn a_worktree_child_leaves_its_worktree_in_the_record() {
+        let service = recorded_child("grant", Some("stopped")).await;
+        let id = service
+            .sessions
+            .find_delegation("recorded-task")
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let worktree =
+            json!({"path": "/tmp/child", "branch": "child-branch", "base": "abc", "changed": true});
+        persist_child_result(
+            &service.sessions,
+            id,
+            Some(&worktree),
+            Some(&CancelReason::Tool),
+            None,
+        )
+        .await;
+        let row = service.sessions.find_by_id(id).await.unwrap().unwrap();
+        assert_eq!(row.metadata[meta::WORKTREE], worktree);
+        let status = service
+            .status(&recorded_parent(&service, "alice"), "recorded-task", None)
+            .await
+            .unwrap();
+        assert_eq!(status["worktree"], worktree);
+        assert_eq!(status["status"], "cancelled");
+        assert_eq!(status["error"], CancelReason::Tool.text());
+    }
 
     fn grant(service: &Delegation) -> Arc<Grant> {
         service
@@ -581,30 +1107,99 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn a_revoked_grant_keeps_no_conversation_even_when_the_child_registers_late() {
+    fn admit(service: &Delegation, grant: &Arc<Grant>, mode: Mode) -> Arc<Task> {
+        service
+            .book
+            .lock()
+            .unwrap()
+            .admit(
+                Caller::Grant(grant.clone()).scope(),
+                mode,
+                "child".into(),
+                Arc::new(crate::turns::TurnRegistry::default()),
+                Some(grant.token.clone()),
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn async_children_survive_the_parent_turn_and_are_seen_by_the_next_turn() {
         let service = Delegation::default();
-        let live = grant(&service);
-        let scope = Scope::Grant(live.token.clone());
-        service.remember_conversation("early".into(), scope.clone(), Some(&live));
-        service.revoke(&live.token);
+        let first = grant(&service);
+        let task = admit(&service, &first, Mode::Async);
+        service.revoke(&first.token);
+        assert!(!task.cancel_requested());
+        assert!(task.is_running());
         assert!(
             service
-                .book
-                .lock()
-                .unwrap()
-                .conversation_owner("early")
-                .is_none()
+                .find_live(&Caller::Grant(grant(&service)).scope(), &task.id)
+                .is_some()
         );
-        // 失効と同時に起動した子が、掃除の後で登録する順序。
-        service.remember_conversation("late".into(), scope, Some(&live));
-        assert!(
-            service
-                .book
-                .lock()
-                .unwrap()
-                .conversation_owner("late")
-                .is_none()
+    }
+
+    #[tokio::test]
+    async fn sync_children_are_still_cancelled_when_the_parent_turn_ends() {
+        let service = Delegation::default();
+        let first = grant(&service);
+        let second = grant(&service);
+        let task = admit(&service, &first, Mode::Sync);
+        let other = admit(&service, &second, Mode::Sync);
+        service.revoke(&first.token);
+        assert!(!other.cancel_requested());
+        task.finish(tasks::tests::outcome(crate::turns::Status::Failed), None);
+        assert_eq!(
+            task.with_ended(|ended| ended.reason.clone()),
+            Some(Some(CancelReason::ParentTurnEnded))
         );
+    }
+
+    #[test]
+    fn another_conversation_cannot_see_the_task() {
+        let service = Delegation::default();
+        let task = admit(&service, &grant(&service), Mode::Async);
+        for (owner, key) in [("admin", "other"), ("other", "parent")] {
+            let other = service
+                .issue(GrantSpec {
+                    owner: owner.into(),
+                    parent_conversation_key: key.into(),
+                    parent_alias: "boss".into(),
+                    policy: None,
+                    approvals: false,
+                    parent_compose: None,
+                    origin: TurnOrigin::Direct,
+                })
+                .unwrap();
+            assert!(
+                service
+                    .find_live(&Caller::Grant(other).scope(), &task.id)
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn status_waits_until_the_task_ends_or_the_wait_runs_out() {
+        let service = Delegation::default();
+        let first = grant(&service);
+        let task = admit(&service, &first, Mode::Async);
+        let caller = Caller::Grant(first);
+        let wait = Duration::from_secs(1);
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            service.status(&caller, &task.id, Some(wait)).await.unwrap()["status"],
+            "running"
+        );
+        assert!(start.elapsed() >= wait);
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout(
+                wait,
+                service.status(&caller, &task.id, Some(Duration::from_secs(300)))
+            ),
+            async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                task.finish(tasks::tests::outcome(crate::turns::Status::Completed), None);
+            },
+        );
+        assert_eq!(result.unwrap().unwrap()["status"], "completed");
     }
 }

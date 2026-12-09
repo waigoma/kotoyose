@@ -100,18 +100,6 @@ async fn invalid_limits_are_rejected_with_422_and_leave_the_setting_unchanged() 
         state.config.read().await.skill_limits(),
         SkillLimits::DEFAULT
     );
-    // 汎用の設定 API からも範囲外の値は保存できない。
-    let (status, _) = put(
-        &app,
-        "/admin/settings",
-        json!({"skill_limits": {"file_bytes": 1, "skill_bytes": 2}}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        state.config.read().await.skill_limits(),
-        SkillLimits::DEFAULT
-    );
     // 変更には CSRF ヘッダーが要る。
     let (status, _) = call(
         &app,

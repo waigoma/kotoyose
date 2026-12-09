@@ -4,7 +4,6 @@ import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
 import { pageHeader } from "../../components/page.js";
 import { collectFallbackUnmanaged } from "./model.js";
-import { serverSettingsCard } from "./settings.js";
 import { managedSecretsCard, unmanagedCard } from "./view.js";
 
 async function loadStore() {
@@ -15,14 +14,13 @@ async function loadStore() {
   }
 }
 
-export async function renderSecrets(main, { config, refresh, notice }) {
+export async function renderSecrets(main, { config, refresh }) {
   main.append(pageHeader({
     title: "Secrets",
     subtitle: "Write-only encrypted credentials referenced by connections, MCP servers, and settings.",
   }));
 
-  const settings = serverSettingsCard({ notice, refresh });
-  const stack = el("div", { class: "page-stack" }, settings.node);
+  const stack = el("div", { class: "page-stack" });
   main.append(stack);
 
   const { data, error } = await loadStore();
@@ -37,5 +35,4 @@ export async function renderSecrets(main, { config, refresh, notice }) {
       keyId,
       refresh,
     }));
-  await settings.loaded;
 }

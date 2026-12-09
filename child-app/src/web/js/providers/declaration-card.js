@@ -1,7 +1,9 @@
+import { detailSection, providerDetailHeading } from './detail.js';
 import { text } from '../text.js';
 import { button, checkBox, element, field } from '../view.js';
 import { api, closed } from '../session.js';
 import { savedPolicy } from '../pages/workspace.js';
+import { clearLoginState } from './store.js';
 
 function operationPanel() {
   const panel = element('div', 'form component-operation');
@@ -64,17 +66,22 @@ function declarationApprovalStep(offer) {
   return null;
 }
 
-function renderDeclarationPrimary(entry, offer, { loginStates, startLogin }) {
+function renderDeclarationPrimary(entry, offer, { loginStates }) {
   if (entry.confirming) return;
   const primary = entry.primary;
   primary.replaceChildren();
-  entry.primaryLoginButton = null;
   const endpoint = `provider-declarations/${offer.id}`;
   const { provider, source } = entry;
   const step = declarationStep(offer, provider, source, loginStates);
   const needsInstallerApproval = offer.is_native && offer.status !== 'approved'
     && ['official', 'pinned'].includes(source);
   const approvalStep = needsInstallerApproval ? declarationApprovalStep(offer) : step;
+  const reviewing = approvalStep?.startsWith('review');
+  entry.hostState.textContent = offer.status === 'approved' ? text.providerApproved
+    : reviewing ? text.providerApproval : text.providerOffered;
+  const target = reviewing ? entry.hostSection
+    : ({ login: entry.loginSection, use: entry.onChildSection })[step] ?? entry.installSection;
+  if (entry.primary.parentElement !== target) target.prepend(entry.stepHint, primary);
   const enabled = savedPolicy?.adapters.includes(provider.driver) ?? false;
   const hint = offer.capability && !enabled && !needsInstallerApproval
     ? text.declarationStep(step) || ((offer.is_native || offer.status === 'approved') && loginStates.get(provider.id)?.state === 'checking'
@@ -136,9 +143,6 @@ function renderDeclarationPrimary(entry, offer, { loginStates, startLogin }) {
   if (step === 'pinned' && !source && offer.can_install) {
     primary.append(primaryButton(text.install, () => entry.run(
       () => api(`${endpoint}/install`, { sha256: offer.sha256 }), text.declarationInstalled)));
-  } else if (step === 'login' && !offer.is_native) {
-    entry.primaryLoginButton = primaryButton(text.logIn, () => startLogin(provider.id));
-    primary.append(entry.primaryLoginButton);
   }
   if (!offer.installed && (offer.is_native || offer.status === 'approved')) {
     if (source === 'official' && offer.can_install_official) primary.append(primaryButton(text.declarationInstallOfficial, () => runDeclarationInstaller(entry, endpoint, 'official')));
@@ -306,15 +310,12 @@ function declarationSource(offer, draft) {
   return offer.install_source ? 'custom' : null;
 }
 
-export function renderDeclarationCard(offer, payload, previous, catalogProvider, { login, changeProviderPolicy, reloadDeclaration }) {
+export function renderDeclarationCard({ offer, provider, checkLogin, cliAvailable, name }, payload, previous, { login, changeProviderPolicy, reloadDeclaration }) {
   const operation = previous?.operation ?? operationPanel();
   const card = element('article', 'card provider-card');
-  const mark = element('span', 'provider-mark is-cli', (offer.display_name || offer.id || '?').slice(0, 1).toUpperCase());
+  const mark = element('span', 'provider-mark is-cli', (name.product || '?').slice(0, 1).toUpperCase());
   mark.setAttribute('aria-hidden', 'true');
-  const title = element('div', 'provider-title');
-  title.append(element('h2', 'card-title', offer.display_name || offer.id || ''), element('span', 'row-sub mono', offer.driver || offer.id || ''));
-  const heading = element('div', 'provider-heading');
-  heading.append(mark, title);
+  const heading = providerDetailHeading(card, mark, name, offer.driver || offer.id || '');
   const header = element('div', 'card-head');
   header.append(heading);
   const content = element('div', 'card-body form');
@@ -329,7 +330,6 @@ export function renderDeclarationCard(offer, payload, previous, catalogProvider,
     textLine('p', '', offer.publisher || ''),
     textLine('p', 'hint', text.hostFingerprint(payload.host_fingerprint || '')),
     textLine('p', 'hint', text.declarationSha(offer.sha256 || '')),
-    textLine('p', '', text.declarationStatus(offer.status || 'pending')),
     textLine('p', '', text.declarationPlatform(offer.platform || '')),
     textLine('p', '', text.declarationBinary(offer.binary || '')),
     textLine('p', '', text.declarationVersion(offer.version || '')),
@@ -355,20 +355,15 @@ export function renderDeclarationCard(offer, payload, previous, catalogProvider,
     commands.append(textLine('li', '', `${command.operation || ''}: ${argv}`));
   }
   info.append(element('h4', '', text.commandsHeading), commands);
-  const actions = element('fieldset', 'actions');
+  const actions = element('fieldset', 'form');
+  const capabilityActions = element('div', 'actions');
+  const hostStatus = element('div', 'status-row');
+  const hostState = textLine('p', 'row-status', previous?.hostState?.textContent);
+  hostStatus.append(hostState);
   const cli = element('fieldset', 'form');
-  const policyAdapter = offer.policy_adapter || offer.id;
-  const provider = {
-    id: offer.is_native ? offer.profile_id : offer.id,
-    driver: policyAdapter,
-    provider: offer.quota_provider,
-    aliases: offer.is_native ? catalogProvider?.aliases : [],
-    login: offer.is_native ? catalogProvider?.login : undefined,
-    local_login: Boolean(offer.installed && (offer.is_native || offer.local_login)),
-  };
   const source = declarationSource(offer, previous?.customPathDraft);
   const entry = Object.assign(previous ?? {}, {
-    provider, offer, operation, actions, primary, cli, details, confirming, source, declaration: true,
+    provider, offer, operation, actions, primary, cli, details, confirming, source, hostState, declaration: true,
   });
   const endpoint = `provider-declarations/${offer.id}`;
   const getCurrent = () => reloadDeclaration.current(offer.id);
@@ -401,18 +396,20 @@ export function renderDeclarationCard(offer, payload, previous, catalogProvider,
   const approve = (label, capability) => button(label, () => entry.run(
     () => api(endpoint, { sha256: offer.sha256, capability }), text.declarationApproved));
   if (offer.status === 'approved') {
-    actions.append(button(text.revoke, () => entry.run(async () => {
+    hostStatus.append(button(text.revoke, () => entry.run(async () => {
       const view = await api(endpoint, undefined, 'DELETE');
-      login.loginStates.delete(provider.id);
+      clearLoginState(provider.id);
       return view;
     }, text.declarationRevoked)));
-    if (offersWrite && offer.approved_capability === 'read') actions.append(approve(text.approveWrite, 'write'));
+    if (offersWrite && offer.approved_capability === 'read') capabilityActions.append(approve(text.approveWrite, 'write'));
     if (offer.capability === 'mcp' && ['read', 'write'].includes(offer.approved_capability)) {
-      actions.append(approve(text.approveMcp, 'mcp'));
+      capabilityActions.append(approve(text.approveMcp, 'mcp'));
     }
   }
-  details.append(element('summary', '', text.declarationDetails), info, actions);
-  const adapter = checkBox(text.useOnChild, (enable) => changeProviderPolicy(provider, 'adapters', enable));
+  details.append(element('summary', '', text.declarationDetails), info);
+  if (capabilityActions.children.length) details.append(capabilityActions);
+  actions.append(hostStatus, details);
+  const adapter = checkBox(text.runTurnsHere, (enable) => changeProviderPolicy(provider, 'adapters', enable));
   entry.adapter = adapter.input;
   entry.quota = undefined;
   entry.login = null;
@@ -427,23 +424,28 @@ export function renderDeclarationCard(offer, payload, previous, catalogProvider,
   const chip = element('span', 'chip chip-state');
   const stepHint = element('p', 'hint declaration-step');
   Object.assign(entry, { chip, stepHint });
-  header.append(chip, primary);
-  content.append(stepHint);
+  header.append(chip);
   const pending = !offer.is_native && offer.status !== 'approved';
   if (!pending) cli.append(renderDeclarationStatus(entry, endpoint));
   if (source && !pending) cli.append(renderDeclarationSource(entry, endpoint));
   else entry.pathInput = undefined;
-  content.append(cli);
-  if (offer.installed && !pending) content.append(checks);
-  if (provider.local_login) {
-    const panel = element('div', 'form');
-    Object.assign(entry, { login: panel, cliAvailable: true });
+  const panel = element('div', 'form');
+  const loginSection = detailSection(text.providerLogin, panel);
+  if (checkLogin) {
+    Object.assign(entry, { login: panel, cliAvailable, checkLogin });
     login.renderLogin(entry);
-    content.append(panel);
   }
+  const install = detailSection(text.providerInstall, cli);
+  const onChild = detailSection(text.providerOnChild, ...(offer.installed && !pending ? [checks] : []));
+  const host = detailSection(text.providerFromHost, actions);
+  Object.assign(entry, {
+    loginSection: loginSection.body, installSection: install.body,
+    onChildSection: onChild.body, hostSection: host.body,
+  });
+  if (confirming) host.body.prepend(stepHint, primary);
   entry.refreshPrimary = () => renderDeclarationPrimary(entry, offer, login);
   entry.refreshPrimary();
-  content.append(details, operation.panel);
+  content.append(loginSection.section, install.section, onChild.section, host.section, operation.panel);
   card.append(header, content);
   actions.disabled = closed || Boolean(operation.busy);
   cli.disabled = closed || Boolean(operation.busy);

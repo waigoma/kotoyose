@@ -63,27 +63,30 @@ const cases = {
     api.poolState = async () => ({ pools: { "disconnected|claude/fixture": {
       cooldown_until: new Date(Date.now() + 60000).toISOString(),
     } } });
-    globalThis.location = { hash: "#/providers/connection/disconnected" };
+    globalThis.location = { hash: "#/providers/claude" };
     globalThis.requestAnimationFrame = (callback) => callback();
     const context = { config, rest: [], query: new URLSearchParams(), refresh: async () => {}, counts: {} };
-    await renderProviders(main, { ...context, rest: ["connection", "disconnected"] });
+    await renderProviders(main, { ...context, rest: ["claude"] });
     for (const [id, , label] of entries) {
       const row = main.all("a").find((a) => a.className === "connection-row" &&
         a.getAttribute("href").includes(`/connection/${id}`));
       const chip = row?.all("span").find((item) => item.className?.includes("state-chip"));
+      assert.ok(row?.textContent.includes(`child:${id}`));
       assert.ok(chip?.textContent.startsWith(label), `${id} should show ${label}`);
     }
     assert.match(main.textContent, /last seen 7m ago/);
     assert.match(main.textContent, /child login status timed out/);
-    const detail = document.body.all("aside")[0];
+    main.replaceChildren();
+    await renderProviders(main, { ...context, rest: ["claude", "connection", "disconnected"] });
+    const detail = main.all("aside")[0];
     assert.match(detail.textContent, /Disconnected · last seen 7m ago/);
     for (const text of ["Workspace folders", ...roots, "Codex sandbox limit", "read-only"]) {
       assert.ok(detail.textContent.includes(text));
     }
     destroyPeek();
     main.replaceChildren();
-    await renderProviders(main, { ...context, rest: ["connection", "waiting"] });
-    assert.ok(document.body.all("aside")[0].textContent.includes(oldVersion));
+    await renderProviders(main, { ...context, rest: ["claude", "connection", "waiting"] });
+    assert.ok(main.all("aside")[0].textContent.includes(oldVersion));
     destroyPeek();
 
     for (const render of [renderChildren, renderDashboard]) {
@@ -142,16 +145,16 @@ const cases = {
     const calls = [];
     api.browse = async (path) => {
       calls.push(path);
-      if (path === "/fixture/sub") {
-        return { current: path, path, parent: "/fixture", directories: [], files: [{ name: "prompt.md", path: "/fixture/sub/prompt.md", is_dir: false }], entries: [
-          { name: "prompt.md", path: "/fixture/sub/prompt.md", is_dir: false },
+      if (path === "/work/sub") {
+        return { current: path, path, parent: "/work", directories: [], files: [{ name: "prompt.md", path: "/work/sub/prompt.md", is_dir: false }], entries: [
+          { name: "prompt.md", path: "/work/sub/prompt.md", is_dir: false },
         ] };
       }
-      assert.equal(path, "/fixture");
-      return { path, parent: null, directories: [{ name: "sub", path: "/fixture/sub", is_dir: true }], files: [] };
+      assert.equal(path, "/work");
+      return { path, parent: null, directories: [{ name: "sub", path: "/work/sub", is_dir: true }], files: [] };
     };
     const input = el("input", { type: "text" });
-    const picker = pathPicker(input, { start: "/fixture" });
+    const picker = pathPicker(input, { start: "/work" });
     main.append(picker);
     let changes = 0;
     main.addEventListener("input", () => { changes++; });
@@ -160,80 +163,51 @@ const cases = {
     await browse.fire("click");
     await flush();
     assert.equal(browse.getAttribute("aria-expanded"), "true");
-    assert.equal(document.activeElement, button("subDirectory"));
-    await document.activeElement.fire("click");
-    const panel = picker.all("section")[0];
-    assert.equal(document.activeElement, button("Parent directory"));
+    const dialog = document.body.querySelector("dialog");
+    const panel = dialog.querySelector("section");
+    const path = dialog.querySelector("input");
+    assert.equal(dialog.getAttribute("aria-label"), "Choose a file");
+    assert.equal(document.activeElement, path);
+    await button("sub", dialog).fire("click");
+    const parent = button("Parent folder", dialog);
+    parent.focus();
     await panel.fire("keydown", key("ArrowDown"));
-    assert.equal(document.activeElement, button("prompt.mdFile"));
+    assert.equal(document.activeElement, button("prompt.md", dialog));
     await panel.fire("keydown", key("ArrowUp"));
-    assert.equal(document.activeElement, button("Parent directory"));
-    await document.activeElement.fire("click");
-    assert.equal(document.activeElement, button("subDirectory"));
-    await document.activeElement.fire("click");
-    await panel.fire("keydown", key("ArrowDown"));
-    await document.activeElement.fire("click");
-    assert.equal(input.value, "/fixture/sub/prompt.md");
+    assert.equal(document.activeElement, parent);
+    await parent.fire("click");
+    await button("sub", dialog).fire("click");
+    await button("prompt.md", dialog).fire("click");
+    assert.equal(input.value, "/work/sub/prompt.md");
     assert.equal(changes, 1);
-    assert.equal(document.activeElement, input);
-    assert.equal(panel.hidden, true);
-    assert.deepEqual(calls, ["/fixture", "/fixture/sub", "/fixture", "/fixture/sub"]);
-
-    await browse.fire("click");
-    await flush();
-    await panel.fire("keydown", key("Escape"));
-    assert.equal(browse.getAttribute("aria-expanded"), "false");
     assert.equal(document.activeElement, browse);
+    assert.equal(dialog.isConnected, false);
+    assert.deepEqual(calls, ["/work", "/work/sub", "/work", "/work/sub"]);
 
-    const directory = el("input", { type: "text", value: "/fixture/sub" });
+    const directory = el("input", { type: "text", value: "/work/sub" });
     const dirPicker = pathPicker(directory, { directories: true });
     main.append(dirPicker);
     await button("Browse…", dirPicker).fire("click");
     await flush();
-    assert.doesNotMatch(dirPicker.textContent, /prompt\.md/);
-    await button("Choose this directory", dirPicker).fire("click");
-    assert.equal(directory.value, "/fixture/sub");
+    const folderDialog = document.body.querySelector("dialog");
+    assert.doesNotMatch(folderDialog.textContent, /prompt\.md/);
+    await button("Choose this folder", folderDialog).fire("click");
+    assert.equal(directory.value, "/work/sub");
   },
 
-  async settings() {
+  async secretsWithoutServerSettings() {
     const { renderSecrets } = await load("pages/secrets/index.js");
-    const current = "fixture-token-should-never-render";
-    const writes = [];
-    globalThis.fetch = async (path, request) => {
-      if (path === "/admin/settings" && request.method === "PUT") {
-        writes.push(JSON.parse(request.body));
-        return { ok: true, text: async () => "{}" };
-      }
-      assert.equal(path, "/admin/settings");
-      assert.equal(request.method, "GET");
-      return { ok: true, text: async () => JSON.stringify({
-        anthropic_auth_token: { set: true, hint: current },
-        anthropic_base_url: "https://fixture.invalid",
-      }) };
+    const requests = [];
+    globalThis.fetch = async (path) => {
+      requests.push(path);
+      return { ok: true, text: async () => "{}" };
     };
     api.secrets = async () => ({});
     await renderSecrets(main, { config: {}, refresh: async () => {} });
-    const inputs = main.all("input");
-    const token = inputs.find((input) => input.getAttribute("aria-label") === "Anthropic auth token");
-    const baseUrl = inputs.find((input) => input.getAttribute("aria-label") === "Anthropic base URL");
-    assert.equal(token.getAttribute("type"), "password");
-    assert.equal(token.value, "");
-    assert.equal(token.getAttribute("value"), null);
-    assert.equal(baseUrl.value, "https://fixture.invalid");
-    assert.doesNotMatch(main.textContent, new RegExp(current));
-    assert.ok(inputs.every((input) => !Object.values(input.attributes).includes(current)));
-
-    await button("Clear token").fire("click");
-    assert.deepEqual(writes, [{ anthropic_auth_token: "" }]);
-    baseUrl.value = "https://new.fixture.invalid";
-    const form = main.all("form")[0];
-    await form.fire("submit", { preventDefault() {} });
-    assert.deepEqual(writes[1], { anthropic_base_url: "https://new.fixture.invalid" });
-    token.value = "fixture-replacement";
-    await form.fire("submit", { preventDefault() {} });
-    assert.equal(writes[2].anthropic_auth_token, "fixture-replacement");
-    assert.equal(token.value, "");
+    assert.doesNotMatch(main.textContent, /Server settings/);
+    assert.deepEqual(requests, []);
   },
+
 };
 
 for (const name of process.argv[3] ? [process.argv[3]] : Object.keys(cases)) {

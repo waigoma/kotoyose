@@ -1,6 +1,6 @@
 // Usage: the recent-requests table.
 
-import { delegatedChip, dot, isDelegatedTurn, statusTone } from "../../components/badge.js";
+import { autoChip, delegatedChip, dot, isDelegatedTurn, isWakeTurn, statusTone } from "../../components/badge.js";
 import { dataTable } from "../../components/list.js";
 import { emptyState } from "../../components/states.js";
 import { encodeSegment } from "../../core/api.js";
@@ -38,7 +38,8 @@ export function recentTable(items) {
       row.source ? el("span", { class: "chip" }, row.source) : el("span", { class: "muted" }, "—"),
       el("span", { class: "row-title-line" },
         el("span", { class: "item-name" }, row.model || ""),
-        isDelegatedTurn(row) ? delegatedChip() : null),
+        isDelegatedTurn(row) ? delegatedChip() : null,
+        isWakeTurn(row) ? autoChip() : null),
       el("span", { class: "row-status small" }, dot(statusTone(row.status)), row.status || "—"),
       el("span", { class: "mono small" }, tokenPair(row.tokens_in, row.tokens_out, row.tokens_source)),
       el("span", { class: "mono small" }, rowDuration(row)),

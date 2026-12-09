@@ -305,7 +305,10 @@ async fn execute(
             let turn_reference = request.turn_reference.clone();
             let mut stream = match runtime.run_with_driver(driver.as_ref(), request).await {
                 Ok(stream) => stream,
-                Err(error @ kotoyose_runtime::RuntimeError::AuthenticationFailed) => {
+                Err(
+                    error @ (kotoyose_runtime::RuntimeError::AuthenticationFailed
+                    | kotoyose_runtime::RuntimeError::ExecutionLimit { .. }),
+                ) => {
                     let (kind, body) = event_frame(
                         error.event_with_message(error.to_string()),
                         &mut String::new(),

@@ -310,6 +310,34 @@ async fn admin_auth_basic_cookie_and_csrf() {
 }
 
 #[tokio::test]
+async fn login_page_has_the_mark_as_its_favicon_before_sign_in() {
+    let app = router(app_state(ConfigV2::default(), None));
+    let page = send(
+        &app,
+        Request::builder()
+            .uri("http://localhost/admin/login")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    let html = body_text(page).await;
+    assert!(html.contains("/admin/login/favicon.svg?v="), "{html}");
+    assert!(html.contains("class=\"brand-mark\""), "{html}");
+
+    let icon = send(
+        &app,
+        Request::builder()
+            .uri("http://localhost/admin/login/favicon.svg")
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(icon.status(), StatusCode::OK);
+    assert_eq!(icon.headers()["content-type"], "image/svg+xml");
+    assert!(body_text(icon).await.starts_with("<svg"));
+}
+
+#[tokio::test]
 async fn console_assets_use_content_hash() {
     let app = router(app_state(ConfigV2::default(), None));
     let login = send(
@@ -847,6 +875,8 @@ async fn live_session(state: &AppState, key: &str) -> Arc<kotoyose_server::turns
             context_breakdown: Default::default(),
             requested_pool: None,
             origin_child: false,
+            turn_origin: None,
+            wake_notices: None,
         },
         lease,
         |_, _| Box::pin(futures_util::stream::pending()),

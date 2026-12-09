@@ -1,3 +1,4 @@
+import { noticeDividerModel, stripNotices } from "./agent-notice.js";
 import { rewindButton } from "./rewind.js";
 import { rewindFields } from "./rewind-model.js";
 import { forkFields } from "./handoff-divider-model.js";
@@ -9,7 +10,7 @@ import { durationLabel, tokenPair } from "../../core/format.js";
 import { renderMarkdown } from "../../components/markdown.js";
 import { runTargetLabel, derivePromptTitle, handoffBlockedReason, newConversationKey, replaceChatHash, savePreferredModel } from "./helpers.js";
 import { composeOutgoingContent } from "./attachments.js";
-import { buildToolTimeline, buildApprovalCard } from "./timeline.js";
+import { buildApprovalCard, buildNoticeDivider, buildToolTimeline } from "./timeline.js";
 import { requestFields, runTarget, validateSelection } from "./selection/selection-model.js";
 import { turnStore, TURN_STATUS, isLiveTurnStatus } from "./turn-store.js";
 
@@ -126,12 +127,18 @@ function createTurnView(chat, conversationKey, record) {
   const target = el("div", { class: "chat-run-target small muted", hidden: true });
   const assistantNode = el("article", { class: "chat-msg chat-msg--assistant" },
     target, timeline.node, approvalsWrap, bodyWrap, metaWrap);
-  const userNode = record.prompt || record.attachments?.length
-    ? userMessage(record.prompt || "", record.attachments || [])
+  const cleanPrompt = stripNotices(record.prompt || "");
+  const userNode = cleanPrompt || record.attachments?.length
+    ? userMessage(cleanPrompt, record.attachments || [])
     : null;
+  const initialDivider = noticeDividerModel(record);
+  const initialNoticeNode = initialDivider ? buildNoticeDivider(initialDivider) : null;
+  let renderedNoticeKey = initialDivider ? `${initialDivider.tone}:${initialDivider.text}` : null;
+  let latestAgents = Array.isArray(chat.conversationAgents) ? chat.conversationAgents : null;
 
   return {
     record,
+    noticeNode: initialNoticeNode,
     userNode,
     assistantNode,
     timeline,
@@ -146,7 +153,28 @@ function createTurnView(chat, conversationKey, record) {
     autoOpenedActivity: false,
     wasLive: isLiveTurnStatus(record.status),
     finalized: false,
+    syncAgents(nextAgents) {
+      latestAgents = Array.isArray(nextAgents) ? nextAgents : null;
+      timeline.syncAgents(latestAgents);
+    },
     sync(nextRecord) {
+      const nextDivider = noticeDividerModel(nextRecord);
+      const nextNoticeKey = nextDivider ? `${nextDivider.tone}:${nextDivider.text}` : null;
+      if (nextNoticeKey !== renderedNoticeKey) {
+        renderedNoticeKey = nextNoticeKey;
+        const nextNode = nextDivider ? buildNoticeDivider(nextDivider) : null;
+        if (this.noticeNode && nextNode) {
+          this.noticeNode.replaceWith(nextNode);
+          this.noticeNode = nextNode;
+        } else if (this.noticeNode && !nextNode) {
+          this.noticeNode.remove();
+          this.noticeNode = null;
+        } else if (!this.noticeNode && nextNode) {
+          this.noticeNode = nextNode;
+          const anchor = this.userNode || this.assistantNode;
+          anchor.before(nextNode);
+        }
+      }
       const label = runTargetLabel(nextRecord.runTarget, chat.catalog);
       target.textContent = label ?? "";
       target.hidden = !label;
@@ -162,6 +190,7 @@ function createTurnView(chat, conversationKey, record) {
           timeline.autoOpen();
         }
       }
+      if (latestAgents) timeline.syncAgents(latestAgents);
 
       for (const approval of nextRecord.approvals) {
         if (!approval?.request_id) continue;
@@ -214,6 +243,7 @@ function createTurnView(chat, conversationKey, record) {
           bodyWrap.replaceChildren(el("span", { class: "muted small" }, "(empty response)"));
         }
         timeline.finalizeTurn(nextRecord.status);
+        if (latestAgents) timeline.syncAgents(latestAgents);
         if (timeline.count() > 0) timeline.autoCollapse();
         if (nextRecord.model) chat.sessionLastModel = nextRecord.model;
         const startMs = typeof nextRecord.startedAt === "number" ? nextRecord.startedAt : Date.now();
@@ -231,10 +261,16 @@ function createTurnView(chat, conversationKey, record) {
           const completedTurn = {
             id: nextRecord.interactionId ?? null,
             _turnRecord: nextRecord,
-            prompt: nextRecord.prompt || "",
+            prompt: stripNotices(nextRecord.prompt || ""),
             attachments: nextRecord.attachments,
             response: nextRecord.text || "",
             model: nextRecord.model || null,
+            metadata: {
+              ...(nextRecord.turnOrigin ? { turn_origin: nextRecord.turnOrigin } : {}),
+              ...(Array.isArray(nextRecord.wakeNotices) && nextRecord.wakeNotices.length
+                ? { wake_notices: nextRecord.wakeNotices }
+                : {}),
+            },
             tokens_in: nextRecord.usage?.prompt_tokens ?? null,
             tokens_out: nextRecord.usage?.completion_tokens ?? null,
             usage: nextRecord.usage ?? null,
@@ -281,6 +317,9 @@ export function mountStream(chat) {
     // The store reports cancellation failures through the conversation subscription.
     await turnStore.stop(chat.conversationKey).catch(() => {});
   };
+  chat.syncLiveAgents = (agents) => {
+    activeView?.syncAgents?.(agents);
+  };
 
   function maybeRefreshInsights(record, force = false) {
     const version = typeof record?.insightsVersion === "number" ? record.insightsVersion : null;
@@ -306,7 +345,7 @@ export function mountStream(chat) {
   }
 
   function renderRecord(conversationKey, record) {
-    if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record) return;
+    if (!chat.isAlive() || chat.conversationKey !== conversationKey || !record || record._unstreamed) return;
     if (chat.pendingHandoff === conversationKey && (!isLiveTurnStatus(record.status) || (record.turnId && chat.handoff?.kind !== "rewind"))) {
       chat.pendingHandoff = null;
       void api.sessionDetail(conversationKey).then((detail) => {
@@ -330,7 +369,8 @@ export function mountStream(chat) {
     if (!activeView || activeView.record !== record || !chat.messagesEl.contains(activeView.assistantNode)) {
       if (!chat.turns.length && !activeView && chat.handoff?.kind !== "rewind") chat.messagesEl.replaceChildren();
       activeView = createTurnView(chat, conversationKey, record);
-      chat.messagesEl.append(...[activeView.userNode, activeView.assistantNode].filter(Boolean));
+      chat.messagesEl.append(...[activeView.noticeNode, activeView.userNode, activeView.assistantNode].filter(Boolean));
+      chat.ensureWakeFooter?.();
       chat.insertHandoffDivider?.();
       created = true;
     }
@@ -409,6 +449,7 @@ export function mountStream(chat) {
     if (!chat.turns.length && !chat.rewindDraft) chat.messagesEl.replaceChildren();
 
     clearComposer(chat);
+    chat.setWakeFooter?.(null);
     chat.closeSelectionPopup?.();
     chat.errorArea.replaceChildren();
 

@@ -1,25 +1,24 @@
-// List + side-peek shell for the configuration collections (Prompts, Skills, MCPs, Aliases, Combos).
-// `entityPage` draws the header, the list card and the peek for `#/<route>/<name>` or `#/<route>/new`;
-// `entityForm` is the editor inside that peek: Name, the page's sections, the error line, and the actions row with
-// delete (two-step) and save. Both are API-free: pages pass what loading, saving and deleting do.
+// Searchable list and editor shell for configuration collections.
+// `entityPage` draws the header, the list and the editor for `#/<route>/<name>` or `#/<route>/new`;
+// `entityForm` draws the shared editor header above the page's sections. Both are API-free:
+// pages pass what loading, saving and deleting do.
 
 import { encodeSegment } from "../core/api.js";
 import { append, el } from "../core/dom.js";
-import { distinctTags, filterByTags, groupByTag, sortNames, TAG_SORT_KEY } from "../core/tag-view.js";
-import { card } from "./card.js";
-import { deleteControl } from "./confirm.js";
-import { NEW, field, textInput, validateName } from "./form.js";
-import { listRow } from "./list.js";
+import { distinctTags, groupByTag, searchNames, sortNames, tagColor, UNTAGGED } from "../core/tag-view.js";
+import { NEW, textInput, validateName } from "./form.js";
+import { compactRow } from "./list.js";
 import { pageHeader } from "./page.js";
 import { createDirtyTracker, openPeek } from "./peek.js";
+import { editorHeader, moreMenu } from "./settings-parts.js";
 import { emptyState, errorLine, errorState, loadingState, notice } from "./states.js";
-import { tagControls } from "./tag-controls.js";
 
-// The tag view (filter, grouping, sort) of each collection page, kept while the page is redrawn.
-const tagViews = new Map();
+// Search survives the router rebuilding the page on selection changes.
+const searchQueries = new Map();
 
+/** Clear the saved search queries for all collection routes. */
 export function resetTagViews() {
-  tagViews.clear();
+  searchQueries.clear();
 }
 
 /** The notice a save passes to `refresh`; entityForm shows it next to the save button. */
@@ -36,7 +35,7 @@ export function entityHash(route, name) {
 }
 
 /**
- * Render a collection page and, for `#/<route>/<name>` or `#/<route>/new`, its side peek.
+ * Render a collection page and, for `#/<route>/<name>` or `#/<route>/new`, its editor.
  * @param {HTMLElement} main
  * @param {{ rest: string[] }} context
  * @param {object} options
@@ -47,126 +46,130 @@ export function entityHash(route, name) {
  * @param {string} options.singular what one entry is called ("prompt"), for "No prompt named …"
  * @param {Record<string, object>} options.items the configuration collection
  * @param {boolean} [options.ordered] keep the order of `items` (the server's) instead of sorting by name
- * @param {string} options.listTitle list card heading
- * @param {string} [options.listLabel] accessible name of the list card
+ * @param {boolean} [options.autoSelect] select the first visible entry on wide pages (default true)
+ * @param {string} [options.listLabel] accessible name of the list
+ * @param {(name: string, value: object) => string} [options.searchText] searchable text for an entry (defaults to its name)
  * @param {(value: object) => string} [options.groupBy] section label for each list entry
  * @param {string} options.emptyText
- * @param {boolean} [options.emptyAction] offer the create link in the empty state
- * @param {(name: string, value: object) => object} [options.row] listRow options besides title, href and selected
+ * @param {(name: string, value: object) => object} [options.row] row options including optional secondary line, aside, dot, tooltip (defaults to the secondary line's text), and tooltipExtra (a promise of additional tooltip text) for compact rows
  * @param {Array<Node|null>} [options.notices] between the header and the list
- * @param {string|null} [options.tagKind] the entries carry tags of this kind: tag controls go above the list
+ * @param {string|null} [options.tagKind] group entries by tags of this kind
  * @param {Record<string, string[]>|null} [options.tagsByName] those tags by entry name (null when they did not load)
- * @param {Node|null} [options.extra] after the list
+ * @param {Node|null} [options.extra] content between the notices and the panes
  * @param {Array<Node|null>} [options.headerActions] page header actions placed before the create link
  * @param {string} [options.newClass] classes of the header's create link (a primary button by default)
- * @param {Array<Node|null>} [options.listActions] actions in the list card's head
- * @param {Node|null} [options.listHead] column headings over the rows; a grouped list with one then drops the card's
- *   own title and count (each group heading carries its count)
+ * @param {Array<Node|null>} [options.listActions] actions below search
  * @param {object} [options.defaults] the value a new entry starts from
- * @param {(name: string, value: object) => object|Node|null} [options.badge] header badge of an existing entry's panel
  * @param {boolean} [options.showLoading] for an existing entry, show a loading panel while `editor` resolves; a
  *   failure offers Retry
  * @param {(args: { name: string, isNew: boolean, value: object, present: (panel: object) => void }) =>
- *   Promise<{ body: Node|Node[], isDirty?: () => boolean, badge?: object|Node|null }>} options.editor
+ *   Promise<{ body: Node|Node[], isDirty?: () => boolean }>} options.editor
  *   builds the panel body (usually an entityForm); it runs after the list is drawn. `present(panel)` shows a rebuilt
  *   panel later (after reloading the entry) with the same title.
  */
 export async function entityPage(main, context, options) {
   const {
-    route, title, subtitle, newLabel, singular, items = {}, listTitle, listLabel = `${title} list`, emptyText,
-    emptyAction = false, ordered = false, row = () => ({}), notices = [], tagKind = null, tagsByName = null, extra = null, headerActions = [],
-    listActions = [], listHead = null, groupBy = null, defaults = {}, badge = () => null, showLoading = false, editor, newClass = "btn btn-primary",
+    route, title, subtitle, newLabel, singular, items = {}, listLabel = `${title} list`, emptyText,
+    ordered = false, row = () => ({}), notices = [], tagKind = null, tagsByName = null, extra = null, headerActions = [],
+    autoSelect = true, listActions = [], groupBy = null, defaults = {}, showLoading = false, editor, newClass = "btn btn-primary",
+    searchText = (name) => name,
   } = options;
   const selected = context.rest?.[0] || null;
-  const names = ordered ? Object.keys(items) : Object.keys(items).sort();
+  const names = ordered ? Object.keys(items) : sortNames(Object.keys(items));
   const newLink = (className) => el("a", { class: className, href: entityHash(route, NEW) }, newLabel);
-  // The view the tag controls report. The router redraws the page on every hash change (opening or closing an
-  // entry), so the view is kept per route and the controls restart from it.
-  let view = tagViews.get(route) ?? { tags: [], group: false, sort: TAG_SORT_KEY.NAME };
-  const rowFor = (name) => listRow({
-    title: name,
-    ...row(name, items[name] || {}),
-    href: entityHash(route, name),
-    selected: name === selected,
-  });
-  // The configured entries as the view arranges them: filtered by every chosen tag, sorted, optionally by tag.
-  const listBody = () => {
-    if (names.length === 0) return emptyState(emptyText, emptyAction ? newLink("btn btn-sm") : null);
-    const filtered = filterByTags(names, tagsByName, view.tags);
-    const visible = ordered ? filtered : sortNames(filtered, view.sort, tagsByName);
-    if (visible.length === 0) return emptyState("No entries have all the selected tags.");
+  const back = `#/${route}`;
+  const tagged = tagKind && distinctTags(Object.fromEntries(names.map((name) => [name, tagsByName?.[name]]))).length > 0;
+  const rowCache = new Map();
+  const rowFor = (name, section) => {
+    const key = JSON.stringify([section, name]);
+    if (rowCache.has(key)) return rowCache.get(key);
+    const props = { title: name, ...row(name, items[name] || {}), href: entityHash(route, name), selected: name === selected };
+    const sub = props.sub ?? props.secondary;
+    const tooltip = props.tooltip ?? (typeof sub === "string" ? sub : sub?.textContent ?? null);
+    const node = compactRow({ ...props, tooltip });
+    if (props.tooltipExtra) {
+      props.tooltipExtra.then((extra) => {
+        if (extra) node.setAttribute("title", [tooltip, extra].filter(Boolean).join(" · "));
+      });
+    }
+    rowCache.set(key, node);
+    return node;
+  };
+  const rows = (entries, section) => el("div", { class: "rows" }, entries.map((name) => rowFor(name, section)));
+  const listBody = (visible) => {
+    if (!names.length) return emptyState(emptyText, newLink("btn btn-sm"));
+    if (!visible.length) return emptyState("No matches.");
     if (groupBy) {
       const groups = new Map();
       for (const name of visible) {
         const group = groupBy(items[name]);
         if (!groups.has(group)) groups.set(group, []);
-        groups.get(group).push(rowFor(name));
+        groups.get(group).push(name);
       }
-      return [...groups].map(([group, rows]) => el("section", { class: "tag-group", "aria-label": group },
-        groupHeading(group, rows.length), el("div", { class: "rows" }, rows)));
+      return [...groups].map(([group, entries]) => el("section", { class: "tag-group", "aria-label": group },
+        groupHeading(group, entries.length), rows(entries, group)));
     }
-    if (!view.group) return el("div", { class: "rows" }, visible.map(rowFor));
-    return groupByTag(visible, tagsByName).map((group) => el("section", { class: "tag-group", "aria-label": group.tag },
-      groupHeading(group.tag, group.names.length),
-      el("div", { class: "rows" }, group.names.map(rowFor))));
+    if (!tagged) return rows(visible);
+    return groupByTag(visible, tagsByName).map(({ tag, names: entries }) => {
+      const heading = el("h3", { class: "tag-heading" }, `# ${tag === UNTAGGED ? "untagged" : tag}`);
+      heading.style.color = tagColor(tag).fg;
+      return el("section", { class: "tag-group", "aria-label": tag }, heading, rows(entries, tag));
+    });
   };
-  const shownCount = () => {
-    const shown = view.tags.length ? filterByTags(names, tagsByName, view.tags).length : names.length;
-    return shown === names.length ? names.length : `${shown} of ${names.length}`;
-  };
-  const listSlot = el("div", { class: "entity-list" });
-  const bare = Boolean(listHead && groupBy);
-  const drawList = () => listSlot.replaceChildren(card({
-    title: bare ? null : listTitle,
-    count: bare ? null : shownCount(),
-    actions: listActions,
-    ariaLabel: listLabel,
-    flush: true,
-    body: [names.length ? listHead : null, listBody()],
-  }));
-  const tagBar = tagKind && distinctTags(tagsByName).length
-    ? tagControls({ tagsByName, view, onChange: (next) => { view = next; tagViews.set(route, next); drawList(); } })
-    : null;
-  if (tagBar) view = tagBar.view;
-  else if (tagViews.has(route)) {
-    // No tag bar to undo a saved filter (the last tag was removed, or tags failed to load): start from the default view.
-    tagViews.delete(route);
-    view = { tags: [], group: false, sort: TAG_SORT_KEY.NAME };
+  const query = searchQueries.get(route) ?? "";
+  const matchingNames = (query) => searchNames(names, query, (name) => searchText(name, items[name]));
+  const visible = matchingNames(query);
+  const listSlot = el("div", { class: "entity-list" }, listBody(visible));
+  const search = el("input", {
+    class: "input entity-search", type: "search", value: query, "aria-label": `Search ${title}`,
+    placeholder: `Search ${title.toLowerCase()}…`,
+    oninput: () => {
+      const next = search.value;
+      searchQueries.set(route, next);
+      listSlot.replaceChildren(...[listBody(matchingNames(next))].flat());
+    },
+  });
+  const detailPane = el("section", { class: "entity-detail-pane" },
+    selected ? el("a", { class: "detail-back", href: back }, `← ${title}`) : null,
+    !selected && !names.length ? emptyState("Nothing here yet", newLink("btn btn-sm")) : null);
+  const content = el("div", { class: selected ? "entity-split has-selection" : "entity-split" },
+    el("nav", { class: "entity-list-pane", "aria-label": listLabel },
+      el("div", { class: "entity-list-search" }, search, listActions), listSlot), detailPane);
+  main.classList.add("main--split");
+  extra?.classList?.add("entity-split-extra");
+  const noticeSlot = notices.some(Boolean) ? el("div", { class: "entity-split-notices" }, notices) : null;
+  append(main, [pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }), noticeSlot, extra, content]);
+  if (!selected) {
+    if (autoSelect && visible.length && typeof matchMedia === "function" && matchMedia("(min-width: 960px)").matches) {
+      const first = listSlot.querySelector("a");
+      location.replace(first.getAttribute("href"));
+    }
+    return;
   }
-  drawList();
-  append(main, [
-    pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }),
-    notices,
-    tagBar?.node ?? null,
-    listSlot,
-    extra,
-  ]);
-  if (!selected) return;
 
-  const back = `#/${route}`;
   const onClose = () => { location.hash = back; };
   const isNew = selected === NEW;
   const value = isNew ? defaults : items[selected];
   const head = isNew
-    ? { title: newLabel, titleMono: false, badge: null }
-    : { title: selected, titleMono: true, badge: value ? badge(selected, value) : null };
+    ? { title: newLabel, titleMono: false }
+    : { title: selected, titleMono: true };
   if (!value) {
-    openPeek({ ...head, body: errorState(`No ${singular} named "${selected}".`), onClose });
+    openPeek({ ...head, mount: detailPane, body: errorState(`No ${singular} named "${selected}".`), onClose });
     return;
   }
   const present = (panel) => {
-    openPeek({ ...head, ...(panel.badge !== undefined ? { badge: panel.badge } : {}), body: panel.body, onClose,
+    openPeek({ ...head, mount: detailPane, hideHead: true, body: panel.body, onClose,
       isDirty: panel.isDirty || null });
   };
   const show = async () => {
-    if (showLoading && !isNew) openPeek({ ...head, body: loadingState(), onClose });
+    if (showLoading && !isNew) openPeek({ ...head, mount: detailPane, body: loadingState(), onClose });
     let panel;
     try {
       panel = await editor({ name: selected, isNew, value, present });
     } catch (error) {
       if (!main.isConnected) return;
       const retry = el("button", { class: "btn btn-sm", type: "button", onclick: () => { show(); } }, "Retry");
-      openPeek({ ...head, body: errorState(error.message, retry), onClose });
+      openPeek({ ...head, mount: detailPane, body: errorState(error.message, retry), onClose });
       return;
     }
     if (!main.isConnected || !panel) return;
@@ -180,17 +183,15 @@ export async function entityPage(main, context, options) {
  * navigates or a delete releases it first, so leaving does not ask to discard.
  * @param {object} options
  * @param {string|null} options.name the saved name; null for a new entry
+ * @param {string} [options.title] display title for a saved entry with a separate identifier
  * @param {string} [options.nameLabel] label for the entity identifier
  * @param {typeof validateName} [options.validate] validator for the entity identifier
  * @param {boolean} [options.renamable] an existing entry's Name can be edited (rename on save)
  * @param {string} [options.namePlaceholder]
- * @param {string|null} [options.nameHint]
- * @param {Array<Node|null>} [options.beside] fields in the grid next to Name
  * @param {Array<Node|Node[]|null>} options.sections the rest of the form, in order
  * @param {Array<Node|null>} [options.lead] notices above everything
  * @param {string|null} [options.notice] the page's `context.notice`: "Saved." shows next to the button, any other
  *   text as a note at the top
- * @param {boolean} [options.requireChanges] keep the save button disabled until something changed (existing entries)
  * @param {(() => boolean)|null} [options.isChanged] value-based dirty check (createDirtyTracker `isChanged`); a changed
  *   Name always counts
  * @param {(name: string) => Promise<{ hash?: string, refresh?: string|null, done?: string }|void>} options.save
@@ -200,38 +201,65 @@ export async function entityPage(main, context, options) {
  * @param {(() => Promise<unknown>)|null} [options.remove] deletes the entry; the panel then goes back to `back`
  * @param {string} options.back the list hash
  * @param {(options?: { notice?: string|null }) => Promise<unknown>} [options.refresh] the page's context.refresh
+ * @param {{badge?: Node, description?: HTMLTextAreaElement, tags?: ReturnType<typeof import("./tags-field.js").tagChips>, status?: Node}|null} [options.header] header content: badge and tags beside the name, followed by description and status
+ * @param {Array<{label: string, onSelect: () => void|Promise<void>, danger?: boolean, confirmLabel?: string}>} [options.menuItems]
+ *   actions preceding Delete in the header menu
  * @param {string} [options.className] extra form classes
  * @returns {{ form: HTMLFormElement, tracker: ReturnType<typeof createDirtyTracker>, isDirty: () => boolean,
  *   status: HTMLElement, nameInput: HTMLInputElement, sync: () => void }}
  */
 export function entityForm({
-  name, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = null, nameHint = null, beside = [], sections, lead = [], notice: flash = null,
-  requireChanges = false, isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
+  name, title, nameLabel = "Name", validate = validateName, renamable = false, namePlaceholder = nameLabel, sections, lead = [], notice: flash = null,
+  isChanged = null, save, remove = null, removeLabel = "Delete", back, refresh = async () => {}, className = "",
+  header = null, menuItems = [],
 }) {
   const isNew = name === null;
   const nameInput = textInput(isNew ? "" : name, {
     required: true, disabled: !isNew && !renamable, "aria-label": nameLabel, placeholder: namePlaceholder,
   });
-  const nameField = field(nameLabel, nameInput, { hint: nameHint ? el("span", { class: "hint" }, nameHint) : null });
   const nameChanged = () => !isNew && nameInput.value.trim() !== name;
-  const tracker = createDirtyTracker(null, { isChanged: isChanged ? () => nameChanged() || isChanged() : null });
+  const tags = header?.tags;
+  const tracker = createDirtyTracker(null, {
+    isChanged: () => nameChanged() || isChanged?.() || tags?.isChanged(),
+    trackEvents: !isChanged,
+  });
+  tags?.node.addEventListener("tagchange", tracker.notify);
   const status = errorLine();
   const done = el("p", { class: "hint form-status", role: "status" }, flash === SAVED ? flash : null);
-  const button = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create" : "Save changes");
+  const button = el("button", { class: "btn btn-primary", type: "submit" }, isNew ? "Create" : "Save");
+  const unsaved = el("span", { class: "unsaved", role: "status" }, "Unsaved");
   let busy = false;
   const sync = () => {
-    button.disabled = busy || (requireChanges && !isNew && !tracker.isDirty());
-    if (tracker.isDirty()) done.textContent = "";
+    const dirty = tracker.isDirty();
+    button.disabled = busy || (!isNew && !dirty);
+    if (dirty) done.textContent = "";
+    unsaved.hidden = !dirty;
   };
   tracker.onChange(sync);
-  const deletion = isNew || !remove ? null : deleteControl({
-    label: removeLabel,
-    onDelete: remove,
-    status,
-    backHash: back,
-    onDeleted: () => tracker.release(),
-    setBusy: (value) => { busy = value; sync(); },
+  const setBusy = (value) => { busy = value; sync(); };
+  const nameSlot = el("div", {}, isNew ? nameInput : el("h2", { class: title == null ? "editor-name mono" : "editor-name" }, title ?? name));
+  const actions = [...menuItems];
+  if (renamable && !isNew) actions.unshift({
+    label: "Rename",
+    onSelect: () => {
+      nameSlot.replaceChildren(nameInput);
+      nameInput.focus();
+    },
   });
+  if (remove && !isNew) actions.push({
+    label: removeLabel,
+    danger: true,
+    setBusy,
+    onStatus: (message) => { status.textContent = message; },
+    onSelect: async () => {
+      await remove();
+      tracker.release();
+      location.hash = back;
+    },
+  });
+  const headerBlock = editorHeader({ ...header, tags: tags?.node, name: nameSlot, status: [header?.status, status], actions: [
+    done, unsaved, button, !isNew && actions.length ? moreMenu(actions) : null,
+  ] });
   const form = el("form", { class: className ? `form ${className}` : "form", onsubmit: async (event) => {
     event.preventDefault();
     if (button.disabled) return;
@@ -241,6 +269,7 @@ export function entityForm({
       return;
     }
     busy = true;
+    tags?.commitDraft();
     sync();
     status.textContent = "";
     done.textContent = "";
@@ -267,13 +296,17 @@ export function entityForm({
     if (outcome.done) done.textContent = outcome.done;
     sync();
   } },
+  headerBlock,
   flash && flash !== SAVED ? notice(flash, { tone: "info" }) : null,
   lead,
-  beside.some(Boolean) ? el("div", { class: "form-grid" }, nameField, beside) : nameField,
-  sections,
-  status,
-  el("div", { class: "form-actions" }, deletion, el("div", { class: "form-actions-end" }, done, button)));
+  sections);
   tracker.attach(form);
+  // A collapsed <details> hides its invalid controls from the browser's focus; open it so the message has a target.
+  form.addEventListener("invalid", (event) => {
+    for (let node = event.target?.parentElement; node && node !== form; node = node.parentElement) {
+      if (node.tagName === "DETAILS") node.open = true;
+    }
+  }, true);
   sync();
   return { form, tracker, isDirty: tracker.isDirty, status, nameInput, sync };
 }

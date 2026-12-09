@@ -50,6 +50,33 @@ pub struct Toolset {
     /// 組み合わせによる委譲を許可する範囲。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<TeamFrame>,
+    /// 非同期委譲の自動起床と実行時間の設定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<BackgroundSettings>,
+}
+
+/// 連続して自動で起こす回数の既定値。
+pub const DEFAULT_AUTO_WAKE: u32 = 30;
+/// 非同期の子の実行時間の既定値 (分)。
+pub const DEFAULT_CHILD_TIMEOUT_MINUTES: u32 = 60;
+
+/// 非同期委譲の自動起床と実行時間の設定。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BackgroundSettings {
+    /// 連続して自動で起こせる回数。0 で無効。
+    pub auto_wake: u32,
+    /// 子の alias に実行時間の指定がない場合の上限 (分)。
+    pub timeout_minutes: u32,
+}
+
+impl Default for BackgroundSettings {
+    fn default() -> Self {
+        Self {
+            auto_wake: DEFAULT_AUTO_WAKE,
+            timeout_minutes: DEFAULT_CHILD_TIMEOUT_MINUTES,
+        }
+    }
 }
 
 /// モデルの相対的なコスト (1 = 最も安い、5 = 最も高い)。

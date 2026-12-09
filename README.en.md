@@ -1,4 +1,4 @@
-# Kotoyose v2.3.0 (Pure Rust)
+# Kotoyose v2.4.0 (Pure Rust)
 
 **Bring your AI tools together with a single alias.**
 
@@ -35,10 +35,10 @@ Install `bwrap` for isolated execution (`place: isolated`) on Linux.
 PostgreSQL is optional. The Host uses in-memory storage when PostgreSQL is unconfigured.
 
 Download `kotoyose-<version>-linux-x64.tar.gz` and its matching `.sha256` file from the public repository’s GitHub Releases page into the same directory.
-Replace `2.3.0` with the downloaded version. Extract the archive only after the checksum passes.
+Replace `2.4.0` with the downloaded version. Extract the archive only after the checksum passes.
 
 ```sh
-version=2.3.0
+version=2.4.0
 archive="kotoyose-${version}-linux-x64.tar.gz"
 sha256sum -c "${archive}.sha256" && tar -xzf "$archive" && cd "kotoyose-${version}"
 ```
@@ -103,7 +103,7 @@ MCP headers and env values can reference Secrets with `secret:NAME`, and the Con
 
 ## Windows and Linux Child
 
-`kotoyose-child-app` v2.3.0 is Pure Rust, with a 14 MB Windows installer and zero bundled Python.
+`kotoyose-child-app` v2.4.0 is Pure Rust, with a 14 MB Windows installer and zero bundled Python.
 Enable the Host mTLS WebSocket listener with `KOTOYOSE_CHILD_PORT=8443`, enroll the Child and approve its providers and workspaces locally.
 The link supports `Operation::Turn`, `Operation::Status`, `Operation::Quota` and `Operation::SessionCollect`, plus auto-update via `app-update/1`.
 Session collection requires explicit Child policy permission; sensitive content is sanitized before transmission.
@@ -118,7 +118,7 @@ Isolated CLIs never see the user's own CLI home; give isolated connections a Kot
 
 Linux isolated execution uses `bwrap` with `--unshare-all --share-net --cap-drop ALL` and strict read-only binary/tool binds that exclude host secrets.
 Full access requires explicit `Surface::Full` authorization; Child unrestricted execution also requires Child approval.
-`/admin/browse` and `/admin/imports/run` enforce allowed roots. `/admin/settings` and `/admin/config` mask secret values, and `output_guard` redacts output secrets.
+`/admin/browse` and `/admin/imports/run` enforce allowed roots. Responses of `GET /admin/config` and `PUT /admin/settings/provider-order` mask secret values, and `output_guard` redacts output secrets.
 Configure permissions and authentication before use; see [the guide](docs/usage-guide.md) and [security policy](SECURITY.md).
 
 ## Validation

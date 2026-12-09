@@ -25,17 +25,6 @@ export function composeUsers(catalog, field, name) {
     .sort();
 }
 
-/**
- * Effort steps a model's form offers. A known model uses its driver's steps from the catalog; a model whose
- * driver is mixed (no single driver) uses the effective list the catalog gives. A new model has no driver yet, so
- * it offers none until it is saved.
- */
-export function modelEffortSteps(catalog, name) {
-  const entry = (catalog?.models || []).find((model) => model.model_ref === name);
-  if (!entry) return [];
-  return entry.driver ? (catalog.effort_steps?.[entry.driver] || []) : (entry.efforts || []);
-}
-
 /** The machine value a place stores: "host" or "child:<name>". */
 export function isChildMachine(on) {
   return String(on ?? "").startsWith("child:");
@@ -66,15 +55,38 @@ export function modelBody(form) {
   };
 }
 
+const DEFAULT_AUTO_WAKE = 30;
+const DEFAULT_CHILD_TIMEOUT_MINUTES = 60;
+
+function parseOptionalNumber(raw) {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  const text = String(raw ?? "").trim();
+  if (text === "") return null;
+  const num = Number(text);
+  return Number.isFinite(num) ? num : null;
+}
+
 function teamBody(form) {
   if (!form?.enabled) return null;
   const { models, toolsets, places, max_approval } = form;
   return { models, toolsets, places, ...(max_approval ? { max_approval } : {}) };
 }
 
+function backgroundBody(form) {
+  if (!form || typeof form !== "object") return null;
+  const autoWake = parseOptionalNumber(form.auto_wake);
+  const timeoutMinutes = parseOptionalNumber(form.timeout_minutes);
+  if (autoWake === null && timeoutMinutes === null) return null;
+  return {
+    auto_wake: autoWake ?? DEFAULT_AUTO_WAKE,
+    timeout_minutes: timeoutMinutes ?? DEFAULT_CHILD_TIMEOUT_MINUTES,
+  };
+}
+
 /** PUT body of a toolset. */
 export function toolsetBody(form) {
   const team = teamBody(form.team);
+  const background = backgroundBody(form.background);
   return {
     description: orNull(form.description),
     prompts: [...form.prompts],
@@ -84,6 +96,7 @@ export function toolsetBody(form) {
     delegates: [...form.delegates],
     approval: orNull(form.approval),
     ...(team ? { team } : {}),
+    ...(background ? { background } : {}),
   };
 }
 

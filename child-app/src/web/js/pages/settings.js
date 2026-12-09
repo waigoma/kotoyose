@@ -4,6 +4,8 @@ import { api, closeSession, closed, operate, request } from '../session.js';
 import { activePage } from '../nav.js';
 import { refreshStatus } from '../status.js';
 import { confirmInterruption } from './connection.js';
+import { isPolicyDirty } from './workspace.js';
+import { renderOverviewUpdate } from './overview.js';
 
 let settingsRevision;
 let idleBusy = false;
@@ -12,8 +14,14 @@ let appUpdateRequestPending = false;
 let appUpdateView;
 let appUpdateStream;
 let appUpdateSupported;
-let appRestartNeeded;
 let appUpdateWork = 0;
+let appRestartNeeded = false;
+let appActionPending = false;
+
+function restartAvailable() {
+  const phase = appUpdateView?.phase;
+  return !updating(phase) && (appRestartNeeded || phase === 'deferred');
+}
 
 function updating(phase) {
   return ['requested', 'downloading', 'verifying', 'waiting', 'installing'].includes(phase);
@@ -23,7 +31,7 @@ function renderUpdate(update) {
   const { offer, phase, received, error, retry_after: retryAfter, expected_shutdown: handoff } = update ?? {};
   const newHandoff = handoff && !appUpdateView?.expected_shutdown;
   appUpdateView = update;
-  byId('update-card').hidden = appUpdateSupported !== false && !offer && !error && !updating(phase);
+  byId('update-card').hidden = false;
   show('update-offer', offer ? text.updateAvailable(offer) : null);
   const canStart = !!offer && appUpdateSupported && phase === 'idle';
   byId('update-start').hidden = !canStart;
@@ -47,14 +55,16 @@ function renderUpdate(update) {
     deferred: text.updateDeferred,
     installing: handoffMessage ?? text.updateInstalling(offer?.version ?? ''),
   };
+  const updateStatus = next[phase] ?? (offer || error ? null : text.noUpdate);
   show('update-state', appUpdateSupported === false ? text.updateManual :
-    (canStart && retryAfter ? text.updateRetry(retryAfter) : (next[phase] ?? null)));
-  show('update-handoff', activePage === 'settings' ? null : handoffMessage);
+    (canStart && retryAfter ? text.updateRetry(retryAfter) : updateStatus));
+  show('update-handoff', activePage === 'settings/updates' ? null : handoffMessage);
   message('update-error', text.updateError(error), !!error);
-  const restart = byId('restart');
-  const restartNeeded = phase === 'deferred' || (!updating(phase) && appRestartNeeded);
-  if (restartNeeded && restart.hidden) byId('app-controls').open = true;
-  restart.hidden = !restartNeeded;
+  const restart = byId('menu-restart-update');
+  const canRestart = restartAvailable();
+  if (!canRestart && document.activeElement === restart) byId('account-button').focus();
+  restart.hidden = !canRestart;
+  renderOverviewUpdate(update, { work: appUpdateWork, canRestart, availableOffer: canStart ? offer : null });
   if (newHandoff) void api('update', { action: 'acknowledge' }).catch(() => {});
 }
 
@@ -79,13 +89,13 @@ export function isExpectedShutdown() {
 }
 
 export function renderHandoff() {
-  show('update-handoff', activePage !== 'settings' && isExpectedShutdown()
+  show('update-handoff', activePage !== 'settings/updates' && isExpectedShutdown()
     ? text.updateHandoff(appUpdateView.offer.version) : null);
 }
 
-export function renderAppUpdate(update, canUpdate, restartNeeded, work) {
-  appUpdateSupported = canUpdate;
+export function renderAppUpdate(update, canUpdate, work, restartNeeded) {
   appRestartNeeded = restartNeeded && update?.phase !== 'deferred';
+  appUpdateSupported = canUpdate;
   appUpdateWork = work;
   if (appUpdateStream || (isExpectedShutdown() && !update?.error)) {
     renderUpdate(appUpdateView);
@@ -130,9 +140,10 @@ async function loadLogs() {
   show('logs-empty', logs.length ? null : text.noLogs);
 }
 
-byId('log-panel').addEventListener('toggle', (event) => {
-  if (event.currentTarget.open && !closed) operate('logs-message', null, loadLogs);
-});
+export function enterLogs() {
+  byId('log-panel').open = true;
+  return operate('logs-message', null, () => Promise.all([loadLogs(), loadSettings()]));
+}
 
 byId('refresh-logs').onclick = (event) => operate('logs-message', event.currentTarget, loadLogs);
 byId('open-logs').onclick = (event) => operate('logs-message', event.currentTarget, () => api('open-logs', {}));
@@ -181,15 +192,24 @@ byId('update-interrupt').onclick = (event) => operate('update-message', event.cu
   await api('update', { action: 'interrupt' });
 });
 
-for (const id of ['restart', 'stop']) {
-  byId(id).onclick = (event) => operate('action-message', event.currentTarget, async () => {
-    const interrupt = await confirmInterruption();
+function appAction(restart, button) {
+  if (closed || appActionPending) return;
+  appActionPending = true;
+  return operate('action-message', button, async () => {
+    if (isPolicyDirty() && !await confirmAction(text.discardPolicyBeforeExit)) return;
+    const link = await refreshStatus();
+    if (restart && !restartAvailable()) return;
+    const appliesUpdate = restart && appUpdateView?.phase === 'deferred';
+    const interrupt = await confirmInterruption(link);
     if (interrupt === null) return;
-    const appliesUpdate = id === 'restart' && appUpdateView?.phase === 'deferred';
-    const result = await api('action', { restart: id === 'restart', interrupt });
+    const result = await api('action', { restart, interrupt });
     message('action-message', result.message);
     if (appliesUpdate) watchUpdate();
     else closeSession();
-  });
+  }).finally(() => { appActionPending = false; });
 }
 
+export const restartToUpdate = (button) => appAction(true, button);
+
+byId('menu-restart-update').onclick = (event) => restartToUpdate(event.currentTarget);
+byId('menu-stop').onclick = (event) => appAction(false, event.currentTarget);

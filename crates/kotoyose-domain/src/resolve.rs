@@ -140,6 +140,13 @@ fn ordered_connections<'a>(
     found
 }
 
+pub(crate) fn model_connection_names(config: &ConfigV2, model: &ModelRef) -> Vec<String> {
+    ordered_connections(config, model, None)
+        .into_iter()
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 /// モデルを動かせる接続 1 件と、それが動く place。秘密・パス・コマンドは含めない。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ModelConnection {
@@ -258,6 +265,7 @@ pub fn combination_alias(
         skills_mode: toolset.skills_mode,
         delegates: toolset.delegates.clone(),
         team: toolset.team.clone(),
+        background: toolset.background.clone(),
         approval_preset: Some(preset),
         surface: ApprovalPolicy::preset(preset).ceiling,
         approval: ApprovalMode::Auto,
@@ -281,6 +289,23 @@ fn effort_choices_with(config: &ConfigV2, model: &ModelRef, discovered: bool) ->
     if let Some(over) = over.filter(|over| !over.efforts.is_empty()) {
         return over.efforts.clone();
     }
+    default_effort_choices(config, model, over, discovered)
+}
+
+pub(crate) fn model_effort_options(
+    config: &ConfigV2,
+    model: &ModelRef,
+    over: Option<&ModelOverride>,
+) -> Vec<String> {
+    default_effort_choices(config, model, over, true)
+}
+
+fn default_effort_choices(
+    config: &ConfigV2,
+    model: &ModelRef,
+    over: Option<&ModelOverride>,
+    discovered: bool,
+) -> Vec<String> {
     // agent が報告した値は、そのまま agent へ渡せる唯一の値なので同梱カタログより先に使う。
     if let Some(entry) =
         discovered_entry(config, model).filter(|entry| discovered && !entry.efforts.is_empty())

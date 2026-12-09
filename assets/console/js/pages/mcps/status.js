@@ -4,7 +4,7 @@
 
 import { api } from "../../core/api.js";
 import { el } from "../../core/dom.js";
-import { statusChip } from "../../components/badge.js";
+import { dot, statusChip } from "../../components/badge.js";
 
 const STATES = {
   connected: { tone: "positive", label: "Connected" },
@@ -13,7 +13,11 @@ const STATES = {
   error: { tone: "warning", label: "Error" },
 };
 const NOT_CHECKED = { tone: "", label: "Not checked" };
-const ROW_ERROR_LIMIT = 80;
+
+/** The display state shared by the list, editor and alias preview. */
+export function mcpState(entry) {
+  return Object.hasOwn(STATES, entry?.state) ? STATES[entry.state] : NOT_CHECKED;
+}
 
 const store = {
   supported: null, // null until the first load; false when the backend has no status endpoint
@@ -30,6 +34,7 @@ const store = {
 export function resetMcpStatusStore() {
   Object.assign(store, { supported: null, checkedAt: null, items: {}, allBusy: false, failure: null, names: [], slots: [] });
   store.busy = new Set();
+  autoTried.clear();
 }
 
 /** Start a page render: the server names it lists, and no slots yet. */
@@ -39,6 +44,13 @@ export function beginPage(names) {
 }
 
 const isBusy = (name) => store.allBusy || store.busy.has(name);
+
+/** Whether `name` is being checked right now (by Check all, the page's auto-check or its own ↻). */
+export const isCheckingServer = (name) => store.supported === true && isBusy(name);
+
+// When each server was last checked automatically, across page renders: a check that fails leaves the server
+// stale, and without this every list click (which re-renders the page) would start it again.
+const autoTried = new Map();
 const anyBusy = () => store.allBusy || store.busy.size > 0;
 
 function notify() {
@@ -46,21 +58,23 @@ function notify() {
 }
 
 function draw(slot) {
-  if (store.supported === false || store.supported === null) {
+  if (!slot.always && store.supported !== true) {
     slot.container.replaceChildren();
     return;
   }
   const node = slot.build();
-  slot.container.replaceChildren(...(node ? [node] : []));
+  if (!node || !slot.container.contains(node)) slot.container.replaceChildren(...(node ? [node] : []));
 }
 
-function slot(build) {
+function createSlot(build, always = false) {
   const container = el("span", { class: "mcp-slot" });
-  const entry = { container, build };
+  const entry = { container, build, always };
   store.slots.push(entry);
   draw(entry);
-  return container;
+  return { node: container, redraw: () => draw(entry) };
 }
+
+const slot = (build) => createSlot(build).node;
 
 function newest(items, fallback) {
   const times = Object.values(items).map((item) => item?.checked_at).filter(Boolean).sort();
@@ -73,11 +87,28 @@ function apply(data, { replace }) {
   store.checkedAt = newest(store.items, data?.checked_at);
 }
 
-/** Fetch the cached status. A 404 (older backend) hides the status UI; other failures leave every server unchecked. */
+/** A cached result younger than this is shown as is; an older or missing one is checked again when the page opens. */
+export const AUTO_CHECK_AFTER_MS = 5 * 60 * 1000;
+
+/** The servers among `names` whose cached result is missing or older than `maxAgeMs` at time `now`. */
+export function staleNames(names, items, now, maxAgeMs = AUTO_CHECK_AFTER_MS) {
+  return names.filter((name) => {
+    const at = Date.parse(items?.[name]?.checked_at ?? "");
+    return !Number.isFinite(at) || now - at > maxAgeMs;
+  });
+}
+
+/**
+ * Fetch the cached status, then check again the servers whose result is missing or stale.
+ * A 404 (older backend) hides the status UI; other failures leave every server unchecked and check nothing.
+ */
 export async function loadStatus() {
+  let loaded = false;
   try {
     apply(await api.mcpStatus(), { replace: true });
     store.supported = true;
+    store.failure = null;
+    loaded = true;
   } catch (error) {
     if (error?.status === 404) {
       store.supported = false;
@@ -88,6 +119,12 @@ export async function loadStatus() {
     }
   }
   notify();
+  if (!loaded || store.allBusy) return;
+  const now = Date.now();
+  const stale = staleNames(store.names, store.items, now)
+    .filter((name) => !isBusy(name) && !(now - (autoTried.get(name) ?? -Infinity) < AUTO_CHECK_AFTER_MS));
+  for (const name of stale) autoTried.set(name, now);
+  if (stale.length) void refreshStatus(stale);
 }
 
 /** Re-check `names` (all servers when null) and merge the answer. Resolves when the checks are done. */
@@ -99,15 +136,20 @@ export async function refreshStatus(names = null) {
   try {
     apply(await api.refreshMcpStatus(names), { replace: !names });
   } catch (error) {
-    if (error?.status === 404) store.supported = false;
-    else store.failure = error?.message || "Check failed.";
+    if (error?.status === 404 && !names) store.supported = false; // an older backend without the endpoint
+    else if (error?.status === 404) {
+      store.failure = names.length === 1 ? "This server is no longer configured; reload the page."
+        : "A server is no longer configured; reload the page.";
+    } else store.failure = error?.message || "Check failed.";
   } finally {
     if (names) for (const name of names) store.busy.delete(name); else store.allBusy = false;
     notify();
   }
 }
 
-const short = (text) => (text.length > ROW_ERROR_LIMIT ? `${text.slice(0, ROW_ERROR_LIMIT - 1)}…` : text);
+/** Format a reported tool count, including zero, or return null if unavailable. */
+export const toolCount = (entry) => Number.isFinite(entry?.tool_count)
+  ? `${entry.tool_count} ${entry.tool_count === 1 ? "tool" : "tools"}` : null;
 
 /** The chip for one server's state. `busy` shows a checking placeholder. */
 export function stateChip(entry, busy = false) {
@@ -116,9 +158,8 @@ export function stateChip(entry, busy = false) {
     chip.setAttribute("aria-busy", "true");
     return chip;
   }
-  const state = STATES[entry?.state] || NOT_CHECKED;
-  const tools = entry?.state === "connected" && Number.isFinite(entry.tool_count)
-    ? `${entry.tool_count} ${entry.tool_count === 1 ? "tool" : "tools"}` : null;
+  const state = mcpState(entry);
+  const tools = entry?.state === "connected" ? toolCount(entry) : null;
   const chip = statusChip({ ...state, detail: tools });
   const title = entry?.error || tools || (entry?.checked_at ? null : "Not checked yet");
   if (title) chip.setAttribute("title", title);
@@ -141,29 +182,49 @@ export function chipSlot(name) {
   return slot(() => stateChip(store.items[name], isBusy(name)));
 }
 
-/** The error text under a row title when the server is not connected. */
-export function errorSlot(name) {
+/** コンパクト行の状態をドットとスクリーンリーダー用のテキストで示す。 */
+export function compactStatusDot(name) {
   return slot(() => {
     const entry = store.items[name];
-    if (isBusy(name) || !entry?.error || entry.state === "connected") return null;
-    return el("span", { class: "mcp-row-error small", title: entry.error }, short(entry.error));
+    const state = isBusy(name) ? { tone: "", label: "Checking…" } : mcpState(entry);
+    return el("span", { title: entry?.error },
+      dot(state.tone), el("span", { class: "sr-only" }, state.label));
   });
 }
 
-/** A small button that re-checks one server without opening its panel. */
-export function rowRefreshSlot(name) {
+/** コンパクト行に表示するツール数または短い状態テキスト。 */
+export function compactStatusAside(name) {
   return slot(() => {
-    const button = el("button", {
-      class: "btn btn-sm btn-icon", type: "button", disabled: isBusy(name) || null,
-      "aria-label": `Check ${name} again`, title: "Check again",
-    }, "↻");
-    button.addEventListener("click", (event) => {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      return refreshStatus([name]);
-    });
-    return button;
+    if (isBusy(name)) return el("span", {}, "Checking…");
+    const entry = store.items[name];
+    const state = mcpState(entry);
+    const label = entry?.state === "connected" ? toolCount(entry) || "connected"
+      : state.tone ? "failed" : "not checked";
+    return el("span", {}, label);
   });
+}
+
+/** Cached connection status for a saved server. */
+export function statusOf(name) {
+  return store.supported && name && Object.hasOwn(store.items, name) ? store.items[name] : null;
+}
+
+/** Redraw the header on draft changes or updates to the cached status. */
+export function headerStatusSlot({ getStatus, isChecking, onCheck, onRedraw }) {
+  const button = el("button", {
+    class: "btn btn-icon", type: "button", "aria-label": "Check again", title: "Check again", onclick: onCheck,
+  }, el("span", { "aria-hidden": "true" }, "↻"));
+  const state = el("span", { class: "mcp-header-state", role: "status" });
+  const line = el("span", { class: "row-status" }, state, button);
+  return createSlot(() => {
+    const entry = getStatus();
+    const checking = isChecking();
+    const { tone, label } = mcpState(entry);
+    state.replaceChildren(dot(checking ? "" : tone), checking ? "Checking…" : label);
+    button.disabled = checking;
+    onRedraw();
+    return line;
+  }, true);
 }
 
 /** The "Check all" page action. */

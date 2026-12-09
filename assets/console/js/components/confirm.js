@@ -57,20 +57,6 @@ export function confirmButton({
   return button;
 }
 
-/** Delete control for editors: confirm, delete, then go back to the list. */
-export function deleteControl({ label, onDelete, setBusy, status, backHash, onDeleted = null }) {
-  return confirmButton({
-    label,
-    status,
-    setBusy,
-    onConfirm: async () => {
-      await onDelete();
-      if (typeof onDeleted === "function") onDeleted();
-    },
-    after: backHash,
-  });
-}
-
 let openDialog = null;
 
 /**

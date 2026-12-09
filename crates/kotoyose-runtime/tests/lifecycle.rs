@@ -137,7 +137,7 @@ async fn turn_without_approval_still_times_out() {
     let start = tokio::time::Instant::now();
     assert!(matches!(
         run_with_turn_deadline(std::future::pending::<()>(), timeout, None).await,
-        Err(RuntimeError::Timeout)
+        Err(RuntimeError::ExecutionLimit { limit_seconds: 1 })
     ));
     assert!((timeout..=timeout + Duration::from_millis(1)).contains(&start.elapsed()));
 }

@@ -7,7 +7,7 @@ use kotoyose_domain::{
 };
 use serde_json::{Value, json};
 
-fn resolve(preset: Value) -> anyhow::Result<TurnApproval> {
+fn request(preset: Value) -> anyhow::Result<kotoyose_runtime::TurnRequest> {
     let home = tempfile::tempdir().unwrap();
     let policy = Policy::parse(
         &json!({"workspace_roots":[],"adapters":[],"mcp":{},"local_llm":{"local":{"url":"http://127.0.0.1:11434/v1","models":["m"]}}})
@@ -20,7 +20,7 @@ fn resolve(preset: Value) -> anyhow::Result<TurnApproval> {
         "prompt":{"text":"hello"},
         "preset":preset,
     });
-    resolve_turn(home.path(), "host", &policy, &payload).map(|(_, request)| request.approval)
+    resolve_turn(home.path(), "host", &policy, &payload).map(|(_, request)| request)
 }
 
 fn policy_json(id: PresetId) -> Value {
@@ -67,5 +67,21 @@ fn policy_ceiling_never_exceeds_the_surface_the_child_runs_at() {
 fn malformed_policy_is_an_error_not_a_default() {
     for bad in [json!("edit-auto"), json!({"ceiling":"write"}), json!(7)] {
         assert!(resolve(json!({"approval_policy":bad})).is_err());
+    }
+}
+
+fn resolve(preset: Value) -> anyhow::Result<TurnApproval> {
+    request(preset).map(|req| req.approval)
+}
+
+#[test]
+fn turn_request_keeps_timeouts_up_to_a_day() {
+    for (input, expected) in [(7200, 7200), (100000, 86400)] {
+        assert_eq!(
+            request(json!({"timeout_seconds": input}))
+                .unwrap()
+                .timeout_seconds,
+            expected
+        );
     }
 }
