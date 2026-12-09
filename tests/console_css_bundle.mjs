@@ -66,6 +66,11 @@ test("editor inputs and property rows use the shared 32px height", () => {
   assert.match(rule(components, ".prop-label,\n.prop-value"), /min-height: 32px;/);
 });
 
+test("property labels align with the first control in tall rows", () => {
+  assert.match(rule(components, ".prop-rows"), /align-items: start;/);
+  assert.match(rule(components, ".prop-label,\n.prop-value"), /align-content: center;/);
+});
+
 test("editor item lists and MCP tools use the same row and description spacing", () => {
   assert.match(rule(components, ".item-list,\n.mcp-tool-list"), /gap: 4px;/);
   assert.match(rule(components, ".settings-item-row"), /padding-block: 6px;/);

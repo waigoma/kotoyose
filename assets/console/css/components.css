@@ -1399,7 +1399,7 @@ p.card-body.muted {
   grid-template-columns: 136px minmax(0, 1fr);
   column-gap: 16px;
   row-gap: 14px;
-  align-items: center;
+  align-items: start;
 }
 .prop-label,
 .prop-value {
