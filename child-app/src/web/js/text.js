@@ -98,6 +98,8 @@ export const text = {
   environment: "Environment",
   arguments: "Arguments",
   addMcp: "New MCP server",
+  mcpSelect: "Select an MCP server, or create a new one.",
+  mcpNone: "No MCP servers yet.",
   policyHint: "Changes apply when active work finishes and the child reconnects.",
   runnerIdle: "Runner idle timeout",
   idleSeconds: "Idle timeout (seconds)",

@@ -135,11 +135,20 @@ function renderMcpList() {
   if (refocus !== undefined) buttons.find((node) => node.mcpKey === refocus)?.focus({ preventScroll: true });
 }
 
+// The right pane shows a hint (and a create action when nothing exists) while no entry is selected.
+function renderMcpPlaceholder() {
+  const empty = !mcpEditors.length && !hostOffers().length;
+  byId('mcp-placeholder').hidden = selectedMcp !== null;
+  byId('mcp-placeholder-text').textContent = empty ? text.mcpNone : text.mcpSelect;
+  byId('add-mcp-empty').hidden = !empty;
+}
+
 function selectMcp(key) {
   selectedMcp = key;
   for (const editor of mcpEditors) editor.hidden = editor !== key;
   renderHostOffer(typeof key === 'string' ? hostOffers().find(({ name }) => name === key) : undefined);
   renderMcpList();
+  renderMcpPlaceholder();
 }
 
 // Keep the current selection when it still exists; otherwise take the first local entry, then the first offer.
@@ -254,7 +263,7 @@ function addMcp(name = '', entry = { args: [] }) {
 function setPolicyEditable(editable) {
   byId('policy-inputs').disabled = !editable;
   byId('mcp-inputs').disabled = !editable;
-  byId('add-mcp').disabled = !editable;
+  byId('add-mcp').disabled = byId('add-mcp-empty').disabled = !editable;
 }
 
 export async function editPolicy(task) {
@@ -417,13 +426,14 @@ byId('mcp-search').addEventListener('change', (event) => event.stopPropagation()
 byId('mcp-search').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.isComposing) event.preventDefault();
 });
-byId('add-mcp').onclick = () => {
+const createMcp = () => {
   byId('mcp-search').value = '';
   const editor = addMcp();
   selectMcp(editor);
   editor.nameInput.focus();
   policyEdits.markDirty();
 };
+byId('add-mcp').onclick = byId('add-mcp-empty').onclick = createMcp;
 byId('add-local-llm').onclick = () => {
   addLocalLlm().focus();
   policyEdits.markDirty();

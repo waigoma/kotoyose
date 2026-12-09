@@ -55,6 +55,8 @@ function showSettings(page) {
   byId('settings-nav').hidden = !settings;
   byId('settings-sidebar-head').hidden = !settings;
   byId('policy-panel').hidden = byId('policy-actions').hidden = !isPolicyPage(page);
+  byId('policy-hint').hidden = !isPolicyPage(page);
+  byId('add-mcp').hidden = page !== 'mcp';
   if (!Object.hasOwn(sectionPages, page)) return;
   const [title, lead] = sectionPages[page];
   byId('settings-title').textContent = text[title];

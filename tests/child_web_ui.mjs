@@ -714,6 +714,26 @@ test('MCP servers list local entries and host offers beside one editor', async (
   assert.match(ui.elements.get('host-mcp-offers').textContent, /Search docs/);
 });
 
+test('the MCP editor pane shows a hint and a create action while nothing exists', async () => {
+  const ui = await mcpFixture();
+  assert.equal(ui.visible('mcp-placeholder'), true);
+  assert.equal(ui.elements.get('mcp-placeholder-text').textContent, 'No MCP servers yet.');
+  assert.equal(ui.visible('add-mcp-empty'), true);
+  assert.equal(ui.visible('add-mcp'), true);
+  assert.equal(ui.visible('policy-hint'), true);
+  ui.elements.get('add-mcp-empty').onclick();
+  assert.equal(mcpEntries(ui).length, 1);
+  assert.equal(ui.visible('mcp-placeholder'), false);
+});
+
+test('the MCP editor pane asks for a selection once entries exist but none is selected', async () => {
+  const ui = await mcpFixture({ policy: { ...emptyPolicy, mcp: { alpha: { command: 'node', args: [], env: {} } } } });
+  assert.equal(ui.visible('mcp-placeholder'), false);
+  await mcpEditor(ui).all('button').filter((node) => node.textContent === 'Remove').at(-1).fire('click');
+  assert.equal(ui.visible('mcp-placeholder'), true);
+  assert.equal(ui.elements.get('mcp-placeholder-text').textContent, 'No MCP servers yet.');
+});
+
 test('the From the host group appears only while host MCP is enabled', async () => {
   const ui = await mcpFixture({ policy: { ...emptyPolicy, mcp: { alpha: { command: 'node', args: [], env: {} } } } });
   assert.deepEqual(ui.elements.get('mcp-list').all('h3').map(({ textContent }) => textContent), ['On this child']);
