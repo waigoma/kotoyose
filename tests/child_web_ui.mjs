@@ -1175,13 +1175,15 @@ test('overview_lists_login_problems_with_log_in', async () => {
   assert.equal(ui.requests.filter(({ path }) => path.startsWith('/api/login/status/')).length, 2);
 });
 
-test('overview_shows_update_ready_card', async () => {
-  const offer = { version: '2.4.1', sha256: 'digest', size: 100 };
+test('Overview links to Updates for an idle offer, then restarts a deferred update', async () => {
+  const offer = { version: '2.4.1', build_id: 'abcd1234567', sha256: 'digest', size: 100 };
+  let currentOffer = null;
+  let canUpdate = true;
   let phase = 'idle';
   const ui = await browser(({ path, body }) => {
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/status') {
-      return [200, { ...status, can_update: true, restart_needed: phase === 'deferred', update: { offer, phase } }];
+      return [200, { ...status, can_update: canUpdate, restart_needed: phase === 'deferred', update: { offer: currentOffer, phase } }];
     }
     if (path === '/api/policy') return [200, policyRead()];
     if (path === '/api/components') return [200, emptyComponents];
@@ -1199,13 +1201,39 @@ test('overview_shows_update_ready_card', async () => {
   });
   await flush();
   const get = (id) => ui.elements.get(id);
+  const tick = () => ui.intervals.values().next().value.callback();
+  assert.equal(ui.visible('overview-update'), false);
   assert.equal(ui.visible('overview-attention'), false);
+
+  currentOffer = offer;
+  canUpdate = false;
+  await tick();
+  assert.equal(ui.visible('overview-update'), false);
+  assert.equal(ui.visible('overview-attention'), false);
+
+  canUpdate = true;
+  await tick();
+  const action = get('overview-restart');
+  assert.equal(ui.visible('overview-attention'), true);
+  assert.equal(ui.visible('overview-update'), true);
+  assert.equal(get('overview-update-title').textContent, 'Update available — v2.4.1 (abcd123)');
+  assert.equal(get('overview-update-detail').textContent, 'Download and install it from Updates.');
+  assert.equal(action.textContent, 'Open Updates');
+  await action.onclick({ currentTarget: action });
+  assert.equal(ui.current(), 'settings/updates');
+  assert.equal(ui.visible('update-card'), true);
+  assert.equal(get('settings-title').textContent, 'Updates');
+  assert.equal(ui.requests.some(({ path }) => path === '/api/action' || path === '/api/update'), false);
+  await get('settings-back').fire('click');
+  await flush();
+
   phase = 'deferred';
-  await ui.intervals.values().next().value.callback();
+  await tick();
   assert.equal(ui.visible('overview-update'), true);
   assert.equal(get('overview-update-title').textContent, 'Update ready — v2.4.1');
   assert.equal(get('overview-update-detail').textContent, 'Downloaded and verified. Nothing is running.');
-  await get('overview-restart').onclick({ currentTarget: get('overview-restart') });
+  assert.equal(action.textContent, 'Restart to update');
+  await action.onclick({ currentTarget: action });
   await flush();
   assert.equal(ui.requests.filter(({ path }) => path === '/api/action').length, 1);
   assert.equal(ui.visible('overview-update'), false);

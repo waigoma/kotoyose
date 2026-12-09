@@ -94,21 +94,31 @@ export function renderOverviewStatus({ link, version, bytes, enrolled, needsEnro
   byId('overview-facts').hidden = false;
 }
 
-export function renderOverviewUpdate(update, work, canRestart) {
+export function renderOverviewUpdate(update, { work, canRestart, availableOffer }) {
   const deferred = update?.phase === 'deferred';
-  byId('overview-update').hidden = !canRestart;
+  const action = byId('overview-restart');
+  byId('overview-update').hidden = !canRestart && !availableOffer;
   if (canRestart) {
     message('overview-update-title', text.overviewUpdateReady(deferred ? update?.offer?.version : undefined));
     message('overview-update-detail', deferred
       ? (work ? text.overviewUpdateBusy : text.overviewUpdateIdle)
       : text.overviewInstalledUpdate);
+    action.textContent = text.restartToUpdate;
+    action.value = 'restart';
+  } else if (availableOffer) {
+    message('overview-update-title', text.overviewUpdateAvailable(availableOffer));
+    message('overview-update-detail', text.overviewUpdateAvailableDetail);
+    action.textContent = text.openUpdates;
+    action.value = 'open-updates';
   }
   updateAttentionVisibility();
 }
 
 export function bindOverview(refresh, restart) {
   byId('overview-check-all').onclick = () => refresh({ messageId: 'overview-provider-message', endpoint: 'components/check' });
-  byId('overview-restart').onclick = (event) => restart(event.currentTarget);
+  byId('overview-restart').onclick = (event) => event.currentTarget.value === 'open-updates'
+    ? selectPage('settings/updates')
+    : restart(event.currentTarget);
   observeProviders((change) => {
     if (change !== 'selection') renderOverviewProviders();
   });
