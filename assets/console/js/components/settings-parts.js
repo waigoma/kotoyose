@@ -129,7 +129,23 @@ function openMenu(anchor, node, focus, onClose) {
   return { node, close, position };
 }
 
-/** Open a searchable picker. Multi-select keeps the menu open and toggles the selected options. */
+function optionGroups(matches, tags, tagged) {
+  if (tagged) return groupByTag(matches.map(({ value }) => value), tags);
+  const groups = new Map();
+  for (const { value, group: name } of matches) {
+    const group = name || null;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(value);
+  }
+  if (groups.has(null)) {
+    const ungrouped = groups.get(null);
+    groups.delete(null);
+    groups.set(null, ungrouped);
+  }
+  return [...groups].map(([group, names]) => ({ group, names }));
+}
+
+/** Open a searchable picker. Options may use named groups or colored tags. Multi-select keeps the menu open. */
 export function searchMenu({ anchor, options, selected = [], multiple = false, onPick, onClose }) {
   const chosen = new Set(selected);
   const input = textInput("", { placeholder: "Search…", "aria-label": "Search options" }, { mono: false });
@@ -142,15 +158,10 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
   let menu;
   const render = () => {
     const query = input.value.trim().toLowerCase();
-    const matches = [...byValue.values()].filter(({ label, description }) =>
-      [label, description].some((text) => text?.toLowerCase().includes(query)));
+    const matches = [...byValue.values()].filter(({ label, description, group }) =>
+      [label, description, group].some((text) => text?.toLowerCase().includes(query)));
     buttons = [];
-    const values = matches.map(({ value }) => value);
-    const groups = tagged ? groupByTag(values, tags) : [{ tag: null, names: values }];
-    const sections = groups.map(({ tag, names }) => {
-      const { bg, fg } = tagColor(tag ?? UNTAGGED);
-      const heading = tag ? el("div", { class: "search-menu-group", style: `--tag-bg:${bg};--tag-fg:${fg}` },
-        `# ${tag === UNTAGGED ? "untagged" : tag}`) : null;
+    const sections = optionGroups(matches, tags, tagged).map(({ tag, group, names }, index, groups) => {
       const entries = names.map((value) => {
         const { label, description } = byValue.get(value);
         const picked = chosen.has(value);
@@ -176,7 +187,16 @@ export function searchMenu({ anchor, options, selected = [], multiple = false, o
         buttons.push(button);
         return button;
       });
-      return el("div", {}, heading, entries);
+      if (!tag && !group) {
+        return el("div", { class: groups.length > 1 ? "search-menu-ungrouped" : null }, entries);
+      }
+      const id = `search-menu-heading-${index}`;
+      const palette = tag ? tagColor(tag) : null;
+      const heading = el("div", {
+        id, class: "search-menu-group",
+        style: palette ? `--tag-bg:${palette.bg};--tag-fg:${palette.fg}` : null,
+      }, tag ? `# ${tag === UNTAGGED ? "untagged" : tag}` : group);
+      return el("div", { role: "group", "aria-labelledby": id }, heading, entries);
     });
     results.replaceChildren(...(buttons.length ? sections : [el("p", { class: "hint" }, "No matches.")]));
     menu?.position();
@@ -228,8 +248,9 @@ export function pickerButton({ label, value, options, onChange, render }) {
   button.setValue = (next) => {
     button.value = next;
     const option = options.find((entry) => entry.value === next);
-    // The title is what the button shows: the option's label, or the raw value when no option has it.
-    button.setAttribute("title", option?.label ?? next ?? "");
+    button.setAttribute("title", option?.group ? `${option.label} · ${option.group}` : (option?.label ?? next ?? ""));
+    if (option?.group) button.setAttribute("aria-description", `${option.label}, ${option.group}`);
+    else button.removeAttribute("aria-description");
     button.replaceChildren(el("span", { class: "picker-button-label" }, (option && render?.(option)) ?? option?.label ?? next),
       el("span", { "aria-hidden": "true" }, "▾"));
   };

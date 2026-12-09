@@ -1591,6 +1591,11 @@ p.card-body.muted {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.picker-button-detail {
+  margin-inline-start: 6px;
+  color: var(--text-3);
+  font-size: 11px;
+}
 .picker-button > [aria-hidden="true"] {
   flex-shrink: 0;
 }
@@ -1616,6 +1621,12 @@ p.card-body.muted {
   margin-block: 4px;
   padding: 2px 6px;
   font-size: 12px;
+  color: var(--tag-fg, var(--text-3));
+}
+.search-menu-ungrouped {
+  border-block-start: 1px solid var(--hairline-soft);
+  margin-block-start: 4px;
+  padding-block-start: 4px;
 }
 .search-menu .search-option {
   display: block;

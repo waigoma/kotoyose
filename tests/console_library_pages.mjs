@@ -1060,7 +1060,7 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
   const whatItUses = panel().all("section").find((node) => node.all("h3")[0]?.textContent === "What it can use");
   assert.doesNotMatch(whatItUses.textContent, /Skills mode/);
 
-  const rows = panel().all("div").filter((node) => node.className === "inline-row");
+  const rows = panel().all("div").filter((node) => node.className.split(" ").includes("inline-row"));
   assert.equal(rows.length, 2, "Model and Runs on are one row each");
   const [model, runsOn] = rows;
   assert.ok(model.all("button").find((node) => node.getAttribute("aria-label") === "Connection"), "connection picker");
@@ -1109,7 +1109,8 @@ function mountAliasForm(value, options) {
   const { sections, body } = aliasForm(value, options);
   const form = el("form", {}, sections);
   document.body.replaceChildren(form);
-  const [model, runsOn] = form.all("div").filter((node) => node.className === "inline-row");
+  const model = form.all("div").find((node) => node.className.split(" ").includes("alias-model-row"));
+  const runsOn = form.all("div").find((node) => node.className === "inline-row");
   return { body, model, runsOn };
 }
 
@@ -1122,6 +1123,8 @@ const aliasConnections = { connections: {
   claude: { driver: "claude" }, another: { driver: "claude" }, codex: { driver: "codex" },
 } };
 const menuChoices = () => document.body.all("button").filter((node) => node.className === "btn search-option");
+const menuHeadings = () => document.body.all("div")
+  .filter((node) => node.className === "search-menu-group").map((node) => node.textContent);
 const menuLabels = () => menuChoices().map((node) => node.all("span")[0].textContent);
 const pickOption = async (label) => {
   const option = menuChoices().find((node) => node.all("span")[0].textContent === label);
@@ -1164,29 +1167,37 @@ test("Runs on child:<name> browses that child's home", async (t) => {
   assert.equal(body().cwd, null, "Cancel leaves the working directory unchanged");
 });
 
-test("the model picker lists models served by the selected connection", async () => {
-  const { body, model } = mountAliasForm({ connection: "claude" }, { config: aliasConnections, catalog: aliasCatalog });
-  assert.equal(button("Model", model).getAttribute("title"), "Other…");
-  await button("Model", model).fire("click");
-  assert.deepEqual(menuLabels(), ["Opus 5.5", "Other…"]);
+test("flat model selection uses the preferred connection and keeps via choices in catalog order", async () => {
+  const catalog = { models: [
+    { ...aliasCatalog.models[0], connections: [{ name: "another" }, { name: "claude" }] },
+    aliasCatalog.models[1],
+  ] };
+  const { body, model } = mountAliasForm({ connection: "codex", model: "gpt-6.2-sol" }, {
+    config: aliasConnections, catalog,
+  });
+  const connection = button("Connection", model);
+  const picker = button("Model", model);
+  assert.equal(connection.hidden, true);
+  await picker.fire("click");
+  assert.deepEqual(menuHeadings(), ["Claude Code", "Codex"]);
+  assert.deepEqual(menuLabels(), ["Opus 5.5", "gpt-6.2-sol", "Other…"]);
   await pickOption("Opus 5.5");
+  assert.equal(body().connection, "another");
   assert.equal(body().model, "claude-opus-5-5");
   assert.equal(input("Model", model).hidden, true);
   assert.equal(input("Model", model).getAttribute("required"), null);
-  await button("Connection", model).fire("click");
-  await pickOption("another");
+  assert.equal(connection.hidden, false);
+  assert.match(connection.textContent, /via another/);
+  await connection.fire("click");
+  assert.deepEqual(menuLabels(), ["claude", "another"]);
+  await pickOption("claude");
+  assert.equal(body().connection, "claude");
   assert.equal(body().model, "claude-opus-5-5");
-  assert.equal(button("Model", model).getAttribute("title"), "Opus 5.5");
-  await button("Connection", model).fire("click");
-  await pickOption("codex");
-  await button("Model", model).fire("click");
-  assert.deepEqual(menuLabels(), ["gpt-6.2-sol", "Other…"]);
+  await picker.fire("click");
   await pickOption("gpt-6.2-sol");
+  assert.equal(body().connection, "codex");
   assert.equal(body().model, "gpt-6.2-sol");
-  const saved = mountAliasForm({ connection: "claude", model: "claude-opus-5-5" }, {
-    config: aliasConnections, catalog: aliasCatalog,
-  });
-  assert.equal(button("Model", saved.model).getAttribute("title"), "Opus 5.5");
+  assert.equal(connection.hidden, true);
 });
 
 const acpConfig = { connections: {
@@ -1203,15 +1214,19 @@ const acpCatalog = { effort_steps: { acp: [] }, models: [
   })),
 ] };
 
-test("the flat model menu keeps Antigravity and Cursor models separate and offers Other…", async () => {
-  const { model } = mountAliasForm({ connection: "antigravity-cli" }, { config: acpConfig, catalog: acpCatalog, isNew: true });
+test("the flat model menu groups Antigravity and Cursor and filters by provider", async () => {
+  const { body, model } = mountAliasForm({ connection: "antigravity-cli" }, {
+    config: acpConfig, catalog: { ...acpCatalog, combos: [{ name: "fallback" }] }, isNew: true,
+  });
   await button("Model", model).fire("click");
-  assert.deepEqual(menuLabels(), ["Gemini Pro", "Gemini Flash", "Other…"]);
-  await pickOption("Gemini Flash");
-  await button("Connection", model).fire("click");
-  await pickOption("cursor-cli");
-  await button("Model", model).fire("click");
-  assert.deepEqual(menuLabels(), ["Grok 4.7", "Composer 2.5", "Auto", "Other…"]);
+  assert.deepEqual(menuHeadings(), ["Antigravity", "Cursor"]);
+  assert.deepEqual(menuLabels(), ["Gemini Pro", "Gemini Flash", "Grok 4.7", "Composer 2.5", "Auto", "Other…"]);
+  await type(input("Search options", document.body), "cursor");
+  assert.deepEqual(menuHeadings(), ["Cursor"]);
+  assert.deepEqual(menuLabels(), ["Grok 4.7", "Composer 2.5", "Auto"]);
+  await pickOption("Composer 2.5");
+  assert.equal(body().connection, "cursor-cli");
+  assert.equal(body().model, "composer");
 });
 
 test("flat Thinking follows the selected ACP model and writes reasoning_effort", async () => {
@@ -1241,26 +1256,50 @@ test("flat Thinking follows the selected ACP model and writes reasoning_effort",
 });
 
 test("a new alias opens on the first offered model and lists each model once", async () => {
-  const catalog = { models: [...aliasCatalog.models, aliasCatalog.models[0]] };
+  const firstModel = { ...aliasCatalog.models[0], connections: [{ name: "another" }, { name: "claude" }] };
+  const catalog = { models: [firstModel, aliasCatalog.models[1], firstModel] };
   const { body, model } = mountAliasForm({ connection: "claude" }, { config: aliasConnections, catalog, isNew: true });
-  assert.equal(button("Model", model).getAttribute("title"), "Opus 5.5");
+  assert.equal(button("Model", model).getAttribute("title"), "Opus 5.5 · Claude Code");
+  const connection = button("Connection", model);
+  assert.match(connection.textContent, /^via another/);
+  assert.equal(body().connection, "another");
   assert.equal(body().model, "claude-opus-5-5");
   await button("Model", model).fire("click");
-  assert.deepEqual(menuLabels(), ["Opus 5.5", "Other…"]);
+  assert.deepEqual(menuLabels(), ["Opus 5.5", "gpt-6.2-sol", "Other…"]);
+  await pickOption("Other…");
+  assert.equal(input("Model", model).hidden, false);
+  assert.match(connection.textContent, /^another/);
+  assert.equal(body().connection, "another");
 });
 
-test("a new alias follows the first offered model across connection changes until the user picks one", async () => {
+test("flat defaults fall back to the first connection option without preference data", async () => {
+  const catalog = { models: [
+    { ...aliasCatalog.models[0], connections: [] },
+    { ...aliasCatalog.models[1], connections: undefined, connection_options: ["codex"] },
+  ] };
+  const { body, model } = mountAliasForm({ connection: "another" }, {
+    config: aliasConnections, catalog, isNew: true,
+  });
+  assert.equal(body().connection, "claude");
+  await button("Model", model).fire("click");
+  await pickOption("gpt-6.2-sol");
+  assert.equal(body().connection, "codex");
+});
+
+test("Other… exposes the typed model and all connections even when the catalog offers models", async () => {
   const { body, model } = mountAliasForm({ connection: "claude" }, { config: aliasConnections, catalog: aliasCatalog, isNew: true });
-  await button("Connection", model).fire("click");
-  await pickOption("codex");
-  assert.equal(button("Model", model).getAttribute("title"), "gpt-6.2-sol");
-  assert.equal(body().model, "gpt-6.2-sol");
-  assert.equal(input("Model", model).value, "");
   await button("Model", model).fire("click");
   await pickOption("Other…");
+  const custom = input("Model", model);
+  assert.equal(custom.hidden, false);
+  assert.equal(custom.getAttribute("required"), "");
+  await type(custom, "custom-id");
   await button("Connection", model).fire("click");
-  await pickOption("claude");
+  assert.deepEqual(menuLabels(), ["claude", "another", "codex"]);
+  await pickOption("codex");
   assert.equal(button("Model", model).getAttribute("title"), "Other…");
+  assert.equal(body().connection, "codex");
+  assert.equal(body().model, "custom-id");
 });
 
 test("a saved model outside the catalog opens as Other… and saves unchanged", async () => {
@@ -1280,17 +1319,13 @@ test("a saved model outside the catalog opens as Other… and saves unchanged", 
   assert.equal(body().model, "my-edited-model");
 });
 
-test("no catalog model for the connection shows only the text input", async () => {
-  const { model } = mountAliasForm({ connection: "claude", model: "my-model" }, {
-    config: aliasConnections, catalog: { models: aliasCatalog.models.slice(0, 1) },
+test("a saved non-default serving connection stays selected", () => {
+  const { body, model } = mountAliasForm({ connection: "another", model: "claude-opus-5-5" }, {
+    config: aliasConnections, catalog: aliasCatalog,
   });
-  assert.equal(button("Model", model).hidden, false);
-  await button("Connection", model).fire("click");
-  await pickOption("codex");
-  assert.equal(model.all("button").some((node) => node.getAttribute("aria-label") === "Model" && !node.hidden), false);
-  const custom = input("Model", model);
-  assert.equal(custom.hidden, false);
-  assert.equal(custom.getAttribute("required"), "");
+  assert.equal(button("Model", model).getAttribute("title"), "Opus 5.5 · Claude Code");
+  assert.match(button("Connection", model).textContent, /via another/);
+  assert.equal(body().connection, "another");
 });
 
 test("entityPage puts split extras after notices and before the panes", async () => {
