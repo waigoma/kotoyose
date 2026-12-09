@@ -38,3 +38,46 @@ fn unknown_model_offers_nothing() {
     assert!(!model_offers_effort(&config, "missing", "low"));
     assert!(!model_offers_effort(&config, "codex/gpt-6-luna", "low"));
 }
+
+/// ACP の driver には決まった段階が無い (agent が報告する) ので、上書きの段階は driver の段階で絞らない。
+#[test]
+fn acp_model_overrides_keep_agent_reported_efforts() {
+    let config = ConfigV2::from_yaml_str(
+        "
+version: 2
+connections:
+  agent-cli: {driver: acp, provider: agent, on: local, auth: {kind: subscription}}
+models:
+  agent/model-a: {effort: think, efforts: [quick, think]}
+",
+    );
+    assert!(config.is_ok(), "{config:?}");
+}
+
+#[test]
+fn fixed_step_drivers_still_reject_unknown_efforts() {
+    let config = ConfigV2::from_yaml_str(
+        "
+version: 2
+connections:
+  claude-cli: {driver: claude, provider: claude, on: local, auth: {kind: subscription}}
+models:
+  claude/claude-opus-5-5: {effort: think}
+",
+    );
+    assert!(config.is_err());
+}
+
+#[test]
+fn acp_effort_must_still_be_one_of_its_efforts() {
+    let config = ConfigV2::from_yaml_str(
+        "
+version: 2
+connections:
+  agent-cli: {driver: acp, provider: agent, on: local, auth: {kind: subscription}}
+models:
+  agent/model-a: {effort: deep, efforts: [quick, think]}
+",
+    );
+    assert!(config.is_err());
+}

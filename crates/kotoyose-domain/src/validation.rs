@@ -386,11 +386,14 @@ pub(crate) fn validate_components(config: &ConfigV2) -> Result<(), DomainError> 
             }
         })?;
         let steps = approval::effort_steps(driver);
-        if over
-            .effort
-            .iter()
-            .chain(&over.efforts)
-            .any(|effort| !steps.contains(&effort.as_str()))
+        // 段階を持たない driver (ACP) は agent が段階を報告するので、ここでは絞らない。
+        // 報告された段階で検査すると、agent 側が段階を変えたときに既存の設定が読めなくなる。
+        if !steps.is_empty()
+            && over
+                .effort
+                .iter()
+                .chain(&over.efforts)
+                .any(|effort| !steps.contains(&effort.as_str()))
         {
             return Err(invalid("model effort must be in driver steps"));
         }
