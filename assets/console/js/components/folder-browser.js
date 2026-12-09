@@ -29,7 +29,9 @@ export function folderBrowser({
   const status = el("p", { class: "hint", role: "status" });
   const navigation = el("div", { class: "path-picker-nav" });
   const note = el("span", { class: "path-choose-note", hidden: true });
-  const chooseCurrent = button(typeof chooseLabel === "string" ? chooseLabel : "", () => choose(shown), "path-choose");
+  const chooseCurrent = button(typeof chooseLabel === "string" ? chooseLabel : "", () => {
+    if (!chooseCurrent.disabled) return choose(shown);
+  }, "path-choose");
   chooseCurrent.hidden = !directories;
   chooseCurrent.disabled = true;
   const choice = el("footer", { class: "path-picker-choice" }, note, chooseCurrent);
@@ -130,7 +132,7 @@ export function folderBrowser({
         pathInput.setAttribute("title", error.message);
         return;
       }
-      if (fallback && (error.status === 400 || error.status === 403)) {
+      if (fallback && [400, 403, 404].includes(error.status)) {
         await load(start);
         return;
       }

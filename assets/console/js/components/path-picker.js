@@ -6,16 +6,23 @@ import { openFolderDialog } from "./folder-dialog.js";
 const browseServer = (path) => api.browse(path);
 const recoverServer = { label: "Go to home directory", path: "~" };
 
+function parentDirectory(path) {
+  const separator = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const rootLength = path.startsWith("/") ? 1 : 3;
+  return path.slice(0, Math.max(separator, rootLength));
+}
+
 /**
  * Wrap a path input with a Browse button. The explicit initialPath overrides the typed value.
  * Choosing writes the input and dispatches input and change unless the caller handles onChoose.
  * @param {HTMLInputElement} input
- * @param {object} [options] Folder browser options, plus title, browseWhere and buttonLabel.
+ * @param {object} [options] Folder browser options, plus title, where, browseWhere and buttonLabel.
  * @returns {HTMLElement}
  */
 export function pathPicker(input, {
   directories = false, start = "", loader = browseServer, recover = recoverServer,
-  title = directories ? "Choose a folder" : "Choose a file", browseWhere = "server paths",
+  title, where = title === undefined && loader === browseServer ? "on this machine" : null,
+  browseWhere = "server paths",
   buttonLabel = "Browse…", initialPath, onChoose, ...options
 } = {}) {
   const label = input.getAttribute("aria-label");
@@ -27,12 +34,14 @@ export function pathPicker(input, {
     if (browse.getAttribute("aria-expanded") === "true") return;
     const typed = input.value.trim();
     const absolute = typed.startsWith("/") || /^[A-Za-z]:[\\/]/.test(typed);
+    const typedPath = absolute && !directories ? parentDirectory(typed) : typed;
     browse.focus();
     browse.setAttribute("aria-expanded", "true");
     try {
       const path = await openFolderDialog({
-        ...options, title, where: browseWhere, directories, start, loader, recover,
-        initialPath: initialPath ?? (absolute ? typed : undefined), onChoose,
+        ...options, title: title ?? (directories ? "Choose a folder" : "Choose a file"),
+        where, directories, start, loader, recover,
+        initialPath: initialPath ?? (absolute ? typedPath : undefined), onChoose,
       });
       if (path === null || onChoose) return;
       input.value = path;

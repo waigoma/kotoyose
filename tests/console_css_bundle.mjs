@@ -139,3 +139,16 @@ test("desktop split editors keep their actions visible while scrolling", () => {
   assert.match(header, /top: 0;/);
   assert.match(header, /background: var\(--card\);/);
 });
+
+test("Chat keeps compact folder rows, inset glyphs and a larger mobile touch target", () => {
+  const chat = readFileSync(new URL("../assets/console/css/pages/chat.css", import.meta.url), "utf8");
+  const row = rule(chat, ".chat-selection-side .path-entry,\n.chat-selection-side .folder-row");
+  assert.match(row, /height: 26px;/);
+  assert.match(row, /font-size: 12\.5px;/);
+  assert.match(row, /padding: 0 8px 0 29px;/);
+  const icon = rule(chat, ".chat-selection-side .folder-row-icon");
+  assert.match(icon, /left: 9px;/);
+  assert.match(icon, /mask: var\(--chat-folder-icon\)/);
+  assert.match(chat, /\.chat-selection-side \.folder-row \{ min-height: 40px; \}/);
+  assert.doesNotMatch(chat, /\.path-entry(?:\.path-dir| \.place-tag)/);
+});

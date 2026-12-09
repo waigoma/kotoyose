@@ -87,3 +87,34 @@ test("the new folder action and current-folder choice share the footer", async (
   await button(dialog, "Choose this folder").fire("click");
   assert.equal(await choice, "/work/site");
 });
+
+test("choosing is disabled on the roots listing until a folder is open", async () => {
+  const { body } = installFakeDom();
+  const paths = [];
+  const chosen = [];
+  const choice = openFolderDialog({
+    loader: async (path) => {
+      paths.push(path);
+      return path ? loader(path) : {
+        current: null, parent: null, entries: [{ name: "work", path: "/work", is_dir: true }],
+      };
+    },
+    onChoose: (path) => { chosen.push(path); },
+  });
+  await flush();
+  const dialog = body.querySelector("dialog");
+  const choose = button(dialog, "Choose this folder");
+  assert.equal(choose.disabled, true);
+  await choose.fire("click");
+  await dialog.querySelector("input").fire("keydown", {
+    key: "Enter", bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; },
+  });
+  assert.deepEqual(paths, [""]);
+  assert.deepEqual(chosen, []);
+  assert.equal(dialog.isConnected, true);
+  await button(dialog, "work").fire("click");
+  assert.equal(choose.disabled, false);
+  await choose.fire("click");
+  assert.equal(await choice, "/work");
+  assert.deepEqual(chosen, ["/work"]);
+});
