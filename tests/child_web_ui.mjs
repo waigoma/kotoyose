@@ -1911,14 +1911,14 @@ test('sidebar foot truncates the connection text inside the sidebar and keeps th
     if (path === '/api/session') return [200, { token: 'session-token' }];
     if (path === '/api/components') return [200, emptyComponents];
     if (path === '/api/policy') return [200, policyRead()];
-    if (path === '/api/status') return [200, { ...status, link: { ...status.link, host: '192.0.2.10:8443' } }];
+    if (path === '/api/status') return [200, { ...status, link: { ...status.link, host: 'host.example.test:8443' } }];
     assert.equal(path, '/api/host-mcp');
     return [200, { enabled: false }];
   });
   await flush();
   const state = ui.elements.get('connection-state');
-  assert.equal(state.textContent, 'Connected to 192.0.2.10:8443');
-  assert.equal(state.getAttribute('title'), 'Connected to 192.0.2.10:8443');
+  assert.equal(state.textContent, 'Connected to host.example.test:8443');
+  assert.equal(state.getAttribute('title'), 'Connected to host.example.test:8443');
 });
 
 test("desktop Providers keeps its header and messages outside the pane scroll areas", () => {

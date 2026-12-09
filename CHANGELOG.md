@@ -22,6 +22,15 @@ v2.4 では、`start_agent` で頼んだ非同期の子を親の turn から切�
 - Child の画面を Overview / Providers / Settings に作り直しました。Overview に要対応のカード、Providers に一覧と詳細、Settings に節分けを置き、左下の Child メニューから Settings や停止を開けます。
 - Child の画面を再読み込みしても、セッションを保つようにしました。
 - Windows の Child の実行ファイルとインストーラーに、Kotoyose のアイコンを付けました。Console と Child、トレイにも Kotoyose のロゴを表示します。
+- 新しい版があると、Console の Dashboard と Child の Overview にカードで知らせます。
+- フォルダーの選択を Host と Child で共通のダイアログにしました。Alias の作業フォルダー、Places の Workspaces、Child の Workspaces で、そのマシンのフォルダーをたどって選べます。
+- Child の MCP servers を Host と同じ一覧と編集欄の画面にし、Host から提供されたサーバーも同じ画面で確認できるようにしました。
+- Alias のモデル選択を、A toolset と Its own list の両方で、provider ごとに見出しを付けた 1 つの一覧にしました。Its own list では接続がモデルから自動で決まり、複数の接続が使えるときだけ `via` で選べます。Tools from はフォームの先頭に移しました。
+- Models の Preferred connections を、そのモデルを動かせる接続だけを候補にした順序付きの一覧にしました。Cost は空のとき出力単価から自動の値を表示します。
+- agy など ACP のモデルでも、agent が報告した effort を Models、Aliases、Chat で選べるようにし、保存時の検証で弾かないようにしました。
+- Places の Roots を Workspaces、Working directory を Starts in と呼ぶようにしました。設定のキー (`roots` / `cwd`) は変わりません。
+- メニューの行を枠のない一覧にし、説明が重ならないようにしました。開いたメニューがスクロールで横にずれる問題、Models の画面全体がスクロールする問題も直しました。
+- setup-token を保存した Claude の接続で、`config_dir` が無いという警告を出さないようにしました。
 - grok の週の使用量が 0 で使用率が省かれた場合も、使用枠を 0% として表示します。
 - Secrets の、どこからも読まれていなかった「Server settings」(Anthropic の auth token と base URL) を削除しました。
 
