@@ -1416,7 +1416,7 @@ composerTest("Open folder turns the machine panel into the folder browser, and P
   assert.equal(back.hidden, false);
   const tools = view.all("div").find((node) => node.className === "path-picker-tools");
   assert.deepEqual(tools.all("button").map((b) => b.textContent), ["Home", "Parent directory", "Add"]);
-  assert.ok(button("projDirectory"), "the folders follow the toolbar");
+  assert.ok(button("proj"), "the folders follow the toolbar");
   assert.equal(pathField().value, "/srv/me");
   await back.fire("click");
   assert.equal(view.getAttribute("data-browsing"), null);
@@ -1447,7 +1447,7 @@ composerTest("the folder browser's path is a field: Enter opens a typed path, on
   await flush();
   assert.equal(error.textContent, "No such folder");
   assert.equal(field.getAttribute("aria-invalid"), "true");
-  assert.ok(button("projDirectory"), "the listing stays while the typed path fails");
+  assert.ok(button("proj"), "the listing stays while the typed path fails");
   await field.fire("input");
   assert.equal(error.textContent, "", "typing clears it");
   field.value = "/host/app";
@@ -1455,7 +1455,7 @@ composerTest("the folder browser's path is a field: Enter opens a typed path, on
   await flush();
   assert.deepEqual(browsed, ["", "/nowhere", "/host/app"]);
   assert.equal(field.value, "/host/app");
-  assert.equal(button("projDirectory"), undefined);
+  assert.equal(button("proj"), undefined);
   assert.equal(button("Use").getAttribute("title"), "In host", "inside a place the action is Use");
   await button("Use").fire("click");
   assert.equal(popup(), undefined);

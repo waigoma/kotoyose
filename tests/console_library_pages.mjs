@@ -1020,7 +1020,7 @@ test("toolset: the handoff fields sit inside Advanced after Skills reach it as",
   assert.ok(advanced.textContent.indexOf("Skills reach it as") < advanced.textContent.indexOf("When it hands work off"));
 });
 
-test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; Browse opens a folder popover", async () => {
+test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; Browse opens a folder dialog", async () => {
   reset();
   api.browse = async (path) => ({ current: path || "/work", parent: null, directories: [{ name: "api", path: "/work/api", is_dir: true }], files: [] });
   const config = {
@@ -1029,7 +1029,7 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
     prompts: {}, skills: {}, mcps: {}, pools: {},
     aliases: { plain: { connection: "claude-cli", model: "m", place: "local", cwd: "" } },
   };
-  const main = await mountLibraryPage(renderAliases, config, ["plain"], {
+  await mountLibraryPage(renderAliases, config, ["plain"], {
     places: [{ name: "home", on: "host" }], toolsets: [], surfaces: [], approval_modes: [], effort_steps: {},
   });
   const advanced = panel().all("details").find((node) => node.all("summary")[0]?.textContent === "Advanced");
@@ -1051,73 +1051,34 @@ test("alias: Skills mode sits in Advanced; Model and Runs on are one line each; 
   const browse = button("Browse server paths for Working directory", runsOn);
   await browse.fire("click");
   await flush();
-  const dialog = runsOn.all("section").find((node) => node.getAttribute("role") === "dialog");
+  const dialog = document.body.querySelector("dialog");
   assert.ok(dialog, "the folder browser is a dialog");
   assert.equal(dialog.getAttribute("aria-label"), "Choose a folder");
-  assert.equal(dialog.hidden, false);
   assert.equal(browse.getAttribute("aria-expanded"), "true");
 
-  let mainKeydowns = 0;
-  main.addEventListener("keydown", () => { mainKeydowns++; });
-  // Escape reaches the document first (capture), as it does in a browser, wherever focus is.
-  await document.fire("keydown", { key: "Escape", target: dialog, preventDefault() {}, stopPropagation() { this.stopped = true; } });
-  assert.equal(dialog.hidden, true);
+  let outerKeydowns = 0;
+  const onKeydown = () => { outerKeydowns++; };
+  document.body.addEventListener("keydown", onKeydown);
+  const escape = {
+    key: "Escape", bubbles: true, preventDefault() {}, stopPropagation() { this.stopped = true; },
+  };
+  await dialog.querySelector("input").fire("keydown", { ...escape, isComposing: true });
+  assert.equal(dialog.isConnected, true, "IME Escape keeps the dialog open");
+  await dialog.querySelector("input").fire("keydown", escape);
+  document.body.removeEventListener("keydown", onKeydown);
+  assert.equal(dialog.isConnected, false);
   assert.equal(browse.getAttribute("aria-expanded"), "false");
   assert.equal(document.activeElement, browse);
-  assert.equal(mainKeydowns, 0, "Escape does not reach the editor");
-
-  // With focus in the folder input, Escape still closes only the popover.
-  await browse.fire("click");
-  await flush();
-  assert.equal(dialog.hidden, false, "Browse… reopens the popover");
-  folder.focus();
-  await document.fire("keydown", { key: "Escape", target: folder, preventDefault() {}, stopPropagation() { this.stopped = true; } });
-  assert.equal(dialog.hidden, true, "Escape on the input closes the popover");
-  assert.equal(document.activeElement, browse);
-  assert.equal(mainKeydowns, 0, "Escape on the input does not reach the editor");
+  assert.equal(outerKeydowns, 0, "Escape does not reach the editor");
+  assert.equal(folder.value, "");
 
   await browse.fire("click");
   await flush();
-  await button("Choose this directory", dialog).fire("click");
+  const reopened = document.body.querySelector("dialog");
+  await button("Choose this folder", reopened).fire("click");
   assert.equal(folder.value, "/work");
-  assert.equal(dialog.hidden, true);
+  assert.equal(reopened.isConnected, false);
   assert.equal(document.activeElement, browse);
-
-  // A press outside the picker closes the popover.
-  await browse.fire("click");
-  await flush();
-  assert.equal(dialog.hidden, false);
-  await document.fire("pointerdown", { target: document.body });
-  assert.equal(dialog.hidden, true, "an outside press closes the popover");
-
-  // An IME's Escape (isComposing) belongs to the input and leaves the popover open.
-  await browse.fire("click");
-  await flush();
-  await document.fire("keydown", { key: "Escape", isComposing: true, target: folder, preventDefault() {}, stopPropagation() { this.stopped = true; } });
-  assert.equal(dialog.hidden, false, "IME Escape does not close the popover");
-
-  // Focus has left the picker (Tab on to a later control): Escape still closes the popover.
-  await document.fire("keydown", { key: "Escape", target: main, preventDefault() {}, stopPropagation() { this.stopped = true; } });
-  assert.equal(dialog.hidden, true, "Escape after focus left the picker closes the popover");
-  assert.equal(document.activeElement, browse);
-
-  // A confirm dialog or the tag editor opened over the editor keeps its own Escape; the popover stays open.
-  await browse.fire("click");
-  await flush();
-  const confirmLayer = document.createElement("div");
-  confirmLayer.setAttribute("role", "alertdialog");
-  const cancel = document.createElement("button");
-  confirmLayer.append(cancel);
-  document.body.append(confirmLayer);
-  await document.fire("keydown", { key: "Escape", target: cancel, preventDefault() {}, stopPropagation() { this.stopped = true; } });
-  assert.equal(dialog.hidden, false, "Escape inside a confirm dialog is left to that dialog");
-  const tagLayer = document.createElement("div");
-  tagLayer.classList.add("tag-chips");
-  const draft = document.createElement("input");
-  tagLayer.append(draft);
-  document.body.append(tagLayer);
-  await document.fire("keydown", { key: "Escape", target: draft, preventDefault() {}, stopPropagation() { this.stopped = true; } });
-  assert.equal(dialog.hidden, false, "Escape in the tag editor is left to the tag editor");
 });
 
 

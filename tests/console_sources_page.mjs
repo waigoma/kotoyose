@@ -803,7 +803,7 @@ test("add_marketplace_npm_and_local_flows", async () => {
   await button("Local folder").fire("click");
   await button("Browse…").fire("click");
   await flush();
-  await button("Choose this directory").fire("click");
+  await button("Choose this folder", document.body.querySelector("dialog")).fire("click");
   await button("Preview").fire("click");
   await flush();
   assert.deepEqual(previewCalls[2], [

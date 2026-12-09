@@ -702,19 +702,22 @@ console.log("Console v2 background status polling tests passed");
     requests.push([name, path]);
     return { path: "/users/desktop", directories: [{ name: ".claude", path: "/users/desktop/.claude" }], truncated: true };
   };
+  const dialog = () => document.body.querySelector("dialog");
+  const cancelBrowse = () => dialog().all("button").find((node) => node.textContent === "Cancel").fire("click");
   await field("button", "Browse server paths for Config directory").fire("click");
   assert.equal(requests[0][0], "host");
+  await cancelBrowse();
   machine.value = "child:win";
   await machine.fire("change");
   assert.equal(field("input", "Config directory"), configDir);
   assert.equal(configDir.value, "/typed/config");
-  assert.ok(form.all("section").every((panel) => panel.hidden));
   for (const label of ["Config directory", "Home directory"]) {
     await field("button", `Browse folders on win for ${label}`).fire("click");
     await flush();
+    assert.match(dialog().textContent, /\.claude/);
+    await cancelBrowse();
   }
   assert.deepEqual(requests.slice(1), [["win", null], ["win", null]]);
-  assert.match(form.textContent, /\.claude/);
   machine.value = "isolated";
   await machine.fire("change");
   assert.ok(field("button", "Browse server paths for Home directory"));

@@ -145,16 +145,16 @@ const cases = {
     const calls = [];
     api.browse = async (path) => {
       calls.push(path);
-      if (path === "/fixture/sub") {
-        return { current: path, path, parent: "/fixture", directories: [], files: [{ name: "prompt.md", path: "/fixture/sub/prompt.md", is_dir: false }], entries: [
-          { name: "prompt.md", path: "/fixture/sub/prompt.md", is_dir: false },
+      if (path === "/work/sub") {
+        return { current: path, path, parent: "/work", directories: [], files: [{ name: "prompt.md", path: "/work/sub/prompt.md", is_dir: false }], entries: [
+          { name: "prompt.md", path: "/work/sub/prompt.md", is_dir: false },
         ] };
       }
-      assert.equal(path, "/fixture");
-      return { path, parent: null, directories: [{ name: "sub", path: "/fixture/sub", is_dir: true }], files: [] };
+      assert.equal(path, "/work");
+      return { path, parent: null, directories: [{ name: "sub", path: "/work/sub", is_dir: true }], files: [] };
     };
     const input = el("input", { type: "text" });
-    const picker = pathPicker(input, { start: "/fixture" });
+    const picker = pathPicker(input, { start: "/work" });
     main.append(picker);
     let changes = 0;
     main.addEventListener("input", () => { changes++; });
@@ -163,39 +163,36 @@ const cases = {
     await browse.fire("click");
     await flush();
     assert.equal(browse.getAttribute("aria-expanded"), "true");
-    assert.equal(document.activeElement, button("subDirectory"));
-    await document.activeElement.fire("click");
-    const panel = picker.all("section")[0];
-    assert.equal(document.activeElement, button("Parent directory"));
+    const dialog = document.body.querySelector("dialog");
+    const panel = dialog.querySelector("section");
+    const path = dialog.querySelector("input");
+    assert.equal(dialog.getAttribute("aria-label"), "Choose a file");
+    assert.equal(document.activeElement, path);
+    await button("sub", dialog).fire("click");
+    const parent = button("Parent directory", dialog);
+    parent.focus();
     await panel.fire("keydown", key("ArrowDown"));
-    assert.equal(document.activeElement, button("prompt.mdFile"));
+    assert.equal(document.activeElement, button("prompt.md", dialog));
     await panel.fire("keydown", key("ArrowUp"));
-    assert.equal(document.activeElement, button("Parent directory"));
-    await document.activeElement.fire("click");
-    assert.equal(document.activeElement, button("subDirectory"));
-    await document.activeElement.fire("click");
-    await panel.fire("keydown", key("ArrowDown"));
-    await document.activeElement.fire("click");
-    assert.equal(input.value, "/fixture/sub/prompt.md");
+    assert.equal(document.activeElement, parent);
+    await parent.fire("click");
+    await button("sub", dialog).fire("click");
+    await button("prompt.md", dialog).fire("click");
+    assert.equal(input.value, "/work/sub/prompt.md");
     assert.equal(changes, 1);
-    assert.equal(document.activeElement, input);
-    assert.equal(panel.hidden, true);
-    assert.deepEqual(calls, ["/fixture", "/fixture/sub", "/fixture", "/fixture/sub"]);
-
-    await browse.fire("click");
-    await flush();
-    await panel.fire("keydown", key("Escape"));
-    assert.equal(browse.getAttribute("aria-expanded"), "false");
     assert.equal(document.activeElement, browse);
+    assert.equal(dialog.isConnected, false);
+    assert.deepEqual(calls, ["/work", "/work/sub", "/work", "/work/sub"]);
 
-    const directory = el("input", { type: "text", value: "/fixture/sub" });
+    const directory = el("input", { type: "text", value: "/work/sub" });
     const dirPicker = pathPicker(directory, { directories: true });
     main.append(dirPicker);
     await button("Browse…", dirPicker).fire("click");
     await flush();
-    assert.doesNotMatch(dirPicker.textContent, /prompt\.md/);
-    await button("Choose this directory", dirPicker).fire("click");
-    assert.equal(directory.value, "/fixture/sub");
+    const folderDialog = document.body.querySelector("dialog");
+    assert.doesNotMatch(folderDialog.textContent, /prompt\.md/);
+    await button("Choose this folder", folderDialog).fire("click");
+    assert.equal(directory.value, "/work/sub");
   },
 
   async secretsWithoutServerSettings() {

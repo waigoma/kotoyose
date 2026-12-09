@@ -169,7 +169,7 @@ export function aliasForm(value, { config = {}, children = [], catalog = null, m
     ...thinkingRows,
     row("Runs on", namedPlace),
     row("Runs on", place, el("div", { class: "inline-row" }, place.node,
-      pathPicker(cwd.input, { directories: true, popover: true }))),
+      pathPicker(cwd.input, { directories: true }))),
     row("Approval", composePreset), row("Approval", flatPreset),
     propertyRows([{ label: "Tools from", control: formSwitch }]), row("Toolset", toolset),
     preview, ownLists,

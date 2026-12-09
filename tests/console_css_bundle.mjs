@@ -92,11 +92,12 @@ test("menus opened from the editor stack above the overlay peek and below confir
   assert.ok(menu < confirm, `search menu (${menu}) below confirm dialogs (${confirm})`);
 });
 
-test("the folder popover is declared once and cannot be wider than its picker", () => {
-  assert.equal(components.match(/^\.path-picker-popover\s*\{/gm)?.length, 1);
-  const popover = rule(components, ".path-picker-popover");
-  assert.match(popover, /min-width: min\(20rem, 100%\);/);
-  assert.match(popover, /align-items: stretch;/);
+test("the folder dialog fits the viewport and scrolls its rows", () => {
+  assert.equal(components.match(/^\.folder-dialog\s*\{/gm)?.length, 1);
+  assert.match(rule(components, ".folder-dialog"), /width: min\(560px, 100vw - 48px\);/);
+  const rows = rule(components, ".folder-dialog .path-picker-rows");
+  assert.match(rows, /height: 320px;/);
+  assert.match(rows, /overflow: auto;/);
   assert.doesNotMatch(rule(components, ".peek-body"), /overflow: visible/);
 });
 
