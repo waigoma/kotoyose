@@ -288,14 +288,20 @@
                 </section>
               </section>
               <section data-section="mcp" class="form" hidden>
-                <section class="card" aria-labelledby="local-mcp-title">
-                  <div class="card-head"><h2 id="local-mcp-title" class="card-title" data-text="localMcp"></h2></div>
-                  <div class="card-body form">
-                    <div id="mcp" class="form"></div>
-                    <p class="hint empty-state" data-text="noMcp"></p>
+                <div class="providers-layout">
+                  <nav id="mcp-list" class="mcp-list" data-aria="mcpServers">
+                    <div class="entity-list-search">
+                      <input id="mcp-search" class="input" type="search" spellcheck="false" data-aria="searchMcp">
+                    </div>
+                    <div id="mcp-groups" class="mcp-groups"></div>
                     <div class="form-actions"><button type="button" class="btn btn-sm" id="add-mcp" data-text="addMcp"></button></div>
+                  </nav>
+                  <div class="mcp-editors form">
+                    <div id="mcp" class="form"></div>
+                    <div id="host-mcp-offers" class="form" hidden></div>
+                    <p id="host-mcp-message" role="status"></p>
                   </div>
-                </section>
+                </div>
               </section>
               <section data-section="settings/session-history" class="form" hidden>
                 <section class="card sandbox-card" aria-labelledby="session-import-title">
@@ -321,16 +327,6 @@
             <p class="hint" data-text="policyHint"></p>
           </div>
           <p id="policy-message" role="status"></p>
-          <div data-section="mcp" hidden>
-            <section class="card" id="host-mcp-card" aria-labelledby="host-mcp-title" hidden>
-              <div class="card-head"><h2 class="card-title" id="host-mcp-title" data-text="hostMcpTitle"></h2></div>
-              <div class="card-body form">
-                <p class="hint" data-text="hostMcpScope"></p>
-                <div id="host-mcp-offers" class="form"></div>
-                <p id="host-mcp-message" role="status"></p>
-              </div>
-            </section>
-          </div>
         </div>
       </section>
     </main>
