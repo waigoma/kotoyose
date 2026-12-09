@@ -231,6 +231,7 @@ a:hover { color: #6fd3c3; }
 }
 .entity-list-pane {
   --bg: var(--page);
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
@@ -242,7 +243,9 @@ a:hover { color: #6fd3c3; }
   display: grid;
   gap: 8px;
 }
-.entity-detail-pane { min-width: 0; }
+.entity-detail-pane { position: relative; min-width: 0; }
+.entity-split-notices { display: grid; gap: 8px; overflow-wrap: anywhere; }
+.entity-split-notices:has(> .hint:only-child:empty) { display: none; }
 .detail-back { display: none; }
 
 .main--wide {
@@ -261,7 +264,8 @@ a:hover { color: #6fd3c3; }
     height: 100dvh;
     overflow: hidden;
   }
-  .main--split > .entity-split-extra {
+  .main--split > .entity-split-extra,
+  .main--split > .entity-split-notices {
     max-height: 33%;
     overflow-y: auto;
   }

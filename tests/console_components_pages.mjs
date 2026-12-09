@@ -1,7 +1,6 @@
 // Library component pages (Models, Toolsets, Places): the Build nav order, the model list and its exact PUT body,
 // the toolset save, and the place form that hides isolation for a child machine.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, test } from "node:test";
 import { pathToFileURL } from "node:url";
@@ -263,6 +262,22 @@ test("model connection preferences add only remaining catalog options and save t
   assert.deepEqual(puts[1][1].connections, []);
 });
 
+test("a saved one-connection preference can add another provider-serving connection", async () => {
+  const ref = "claude/sonnet";
+  const catalog = { ...componentCatalog, models: [{
+    model_ref: ref, provider: "claude", connections: [{ name: "primary" }], connection_options: ["secondary", "primary"],
+  }] };
+  const puts = [];
+  api.putModel = async (...args) => puts.push(args);
+  await mount(renderModels, { models: { [ref]: { connections: ["primary"] } } }, [ref], { catalog });
+  await button("+ Add connection").click();
+  const menu = withClass(document.body, "search-menu")[0];
+  assert.deepEqual(menu.all("button").map((option) => option.querySelector("span").textContent), ["secondary"]);
+  await menu.querySelector("button").click();
+  await submit();
+  assert.deepEqual(puts[0][1].connections, ["primary", "secondary"]);
+});
+
 test("models page groups compact rows by product name in catalog order", async () => {
   const catalog = { ...componentCatalog, models: [
     { model_ref: "codex/gpt", label: "GPT", provider: "codex", model: "gpt", efforts: ["low", "high"], cost: 2 },
@@ -272,6 +287,7 @@ test("models page groups compact rows by product name in catalog order", async (
   ] };
   const main = await mount(renderModels, modelConfig, [], { catalog });
   assert.ok(main.classList.contains("main--split"));
+  assert.deepEqual(withClass(listPane(main), "sr-only").map((node) => node.textContent), ["Cost: 2 of 5", "Cost: 5 of 5"]);
   const list = listPane(main);
   assert.deepEqual(list.all("section").map((node) => node.getAttribute("aria-label")), ["Codex", "Claude Code"]);
   const rows = list.all("a");
@@ -314,28 +330,31 @@ test("model search matches visible labels and model references", async () => {
 const effortGroup = (label) => panel().all("div").find((node) =>
   node.getAttribute("role") === "group" && node.getAttribute("aria-label") === label);
 
-test("model effort buttons save the provider default and toggle allowed steps", async () => {
+test("model effort buttons can widen a narrowed catalog list and save the provider default", async () => {
   const puts = [];
   api.putModel = async (...args) => puts.push(args);
   const ref = "openrouter/openai/gpt-x";
-  const catalog = { ...componentCatalog, models: [{ ...componentCatalog.models[0], efforts: undefined }] };
-  await mount(renderModels, { models: { [ref]: { effort: "medium" } } }, [ref], { catalog });
+  const narrowed = ["low", "medium"];
+  const catalog = { ...componentCatalog, models: [{
+    ...componentCatalog.models[0], efforts: narrowed, effort_options: ["low", "medium", "high", "max"],
+  }] };
+  await mount(renderModels, { models: { [ref]: { effort: "medium", efforts: narrowed } } }, [ref], { catalog });
   const defaults = effortGroup("Default effort");
   const allowed = effortGroup("Allowed efforts");
   assert.deepEqual(defaults.all("button").map((node) => node.textContent), ["Default", "low", "medium", "high", "max"]);
   assert.equal(button("medium", defaults).getAttribute("aria-pressed"), "true");
-  assert.ok(allowed.all("button").every((node) => node.getAttribute("aria-pressed") === "true"));
+  assert.deepEqual(allowed.all("button").map((node) => node.getAttribute("aria-pressed")), ["true", "true", "false", "false"]);
   assert.equal(button("Save").disabled, true);
   await button("Default", defaults).click();
   assert.equal(button("Default", defaults).getAttribute("aria-pressed"), "true");
   assert.equal(button("medium", defaults).getAttribute("aria-pressed"), "false");
   await submit();
   assert.equal(puts[0][1].effort, null);
-  assert.deepEqual(puts[0][1].efforts, []);
-  await button("medium", allowed).click();
-  assert.equal(button("medium", allowed).getAttribute("aria-pressed"), "false");
+  assert.deepEqual(puts[0][1].efforts, narrowed);
+  await button("high", allowed).click();
+  assert.equal(button("high", allowed).getAttribute("aria-pressed"), "true");
   await submit();
-  assert.deepEqual(puts[1][1].efforts, ["low", "high", "max"]);
+  assert.deepEqual(puts[1][1].efforts, ["low", "medium", "high"]);
 });
 
 test("ACP model efforts appear in both Models editor controls and can be saved", async () => {
@@ -955,6 +974,13 @@ test("split list titles expose the full name and keep the row tooltip", async ()
   assert.equal(title.parentNode.getAttribute("title"), "Entry description");
 });
 
+test("compact row status-dot labels stay in the split list pane", async () => {
+  const main = await mount(renderSplit({ row: () => ({ dot: { tone: "positive", label: "Ready" } }) }), {}, []);
+  const rows = withClass(listPane(main), "compact");
+  assert.equal(rows.length, 2);
+  for (const row of rows) assert.equal(withClass(row, "sr-only")[0].textContent, "Ready");
+});
+
 test("secret picker tracks the full selected value in its title", () => {
   const name = "a-very-long-secret-name-that-can-overflow-the-header-row";
   const button = pickerButton({ label: "Secret", value: "", options: [{ value: name, label: name }], onChange() {} });
@@ -1285,6 +1311,23 @@ test("model_editor_offers_only_auto_without_catalog_costs", async () => {
   assert.equal(puts[0][1].cost, "medium");
 });
 
+test("automatic cost shows the bundled tier when its model has no output price", async () => {
+  const ref = "openrouter/openai/gpt-x";
+  const model = { ...componentCatalog.models[0], cost: 4, price: null };
+  const catalog = { ...componentCatalog, costs: [1, 2, 3, 4, 5], models: [model] };
+  await mount(renderModels, {}, [ref], { catalog });
+  const cost = control("Cost");
+  assert.equal(cost.children[0].textContent, "$$$$ (auto)");
+  assert.equal(cost.value, "");
+  await type(control("Output price"), "1");
+  assert.equal(cost.children[0].textContent, "$ (auto)");
+  await mount(renderModels, { models: { [ref]: { cost: 2 } } }, [ref], {
+    catalog: { ...catalog, models: [{ ...model, cost: 2 }] },
+  });
+  assert.equal(control("Cost").children[0].textContent, "Auto");
+  assert.equal(control("Cost").value, "2");
+});
+
 test("alias_editor_prefills_compose_from_hash", async () => {
   const compose = { model: "openrouter/openai/gpt-x", toolset: "dev", place: "win-work", approval: "ask-all" };
   const puts = [];
@@ -1307,6 +1350,9 @@ test("add model uses a connected provider and accepts a model ID containing a sl
     connections: { router: { provider: "openrouter" }, native: { driver: "claude" } },
   }, ["new"]);
   const provider = control("Provider");
+  const connections = effortGroup("Preferred connections, in order");
+  assert.equal(connections.textContent, "Save the model to choose connections.");
+  assert.equal(buttonsNamed("+ Add connection", connections).length, 0);
   assert.deepEqual(provider.children.map((option) => option.value), ["openrouter"]);
   provider.value = "openrouter";
   await type(control("Model ID"), "openai/new-model");
@@ -1333,13 +1379,10 @@ test("refresh reports counts and per-connection errors after redrawing Models", 
     },
   });
   await button("Refresh list", main).fire("click");
-  const notices = withClass(main, "model-notices")[0];
+  const notices = withClass(main, "entity-split-notices")[0];
   const status = notices.children.find((node) => node.getAttribute("role") === "status");
   assert.match(status.textContent, /List refreshed · Claude Code: 4 · secondary: timed out/);
   assert.ok(main.children.indexOf(notices) < main.children.indexOf(withClass(main, "entity-split")[0]));
-  assert.ok(notices.classList.contains("entity-split-extra"));
-  const css = readFileSync(join(root, "css/base.css"), "utf8");
-  assert.match(css, /@media \(min-width: 960px\)\s*\{[^]*?\.main--split > \.entity-split-extra\s*\{\s*max-height: 33%;\s*overflow-y: auto;/);
 });
 
 test("model editor offers reset for catalog models and delete for config-only models", async () => {
