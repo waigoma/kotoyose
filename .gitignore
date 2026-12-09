@@ -15,7 +15,9 @@ __pycache__/
 
 # Work areas
 .worktrees/
-.harness/runtime/
+.claude/
+.harness/
+.serena/
 .superpowers/
 .native-conformance/
 
