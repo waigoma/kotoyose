@@ -7,6 +7,7 @@ mod error_map;
 pub(crate) mod listing;
 pub(crate) mod mutate;
 pub(crate) mod preview;
+mod tagging;
 mod transaction;
 #[cfg(test)]
 mod update_tests;

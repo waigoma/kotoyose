@@ -113,6 +113,47 @@ impl TagStore {
         Ok(())
     }
 
+    /// 項目にタグを 1 件足す。同じタグ (綴りだけ違うものを含む) があるか、上限 (16 件) に
+    /// 達していれば何もしない。既存のタグは変えない。
+    pub async fn add(&self, kind: TagKind, name: &str, tag: &str) -> Result<()> {
+        let fits = |existing: &[String]| {
+            existing.len() < TAG_MAX_COUNT
+                && !existing
+                    .iter()
+                    .any(|other| other.to_lowercase() == tag.to_lowercase())
+        };
+        if let Some(pool) = self.pool.postgres() {
+            let mut tx = pool.begin().await?;
+            let existing: Vec<String> = sqlx::query_scalar(
+                "SELECT tag FROM kotoyose.tags WHERE kind = $1 AND name = $2 FOR UPDATE",
+            )
+            .bind(kind.as_str())
+            .bind(name)
+            .fetch_all(&mut *tx)
+            .await?;
+            if fits(&existing) {
+                sqlx::query(
+                    "INSERT INTO kotoyose.tags(kind, name, tag) VALUES ($1, $2, $3)
+                     ON CONFLICT (kind, name, tag) DO NOTHING",
+                )
+                .bind(kind.as_str())
+                .bind(name)
+                .bind(tag)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+            return Ok(());
+        }
+        let mut memory = self.memory.lock().map_err(|_| StorageError::Lock)?;
+        let list = memory.entry((kind, name.to_owned())).or_default();
+        if fits(list) {
+            list.push(tag.to_owned());
+            list.sort();
+        }
+        Ok(())
+    }
+
     /// 項目とそのタグを消す。存在しなくてもエラーにしない。
     pub async fn delete_entity(&self, kind: TagKind, name: &str) -> Result<()> {
         if let Some(pool) = self.pool.postgres() {

@@ -549,6 +549,53 @@ async fn enable_draft_adds_mcp_and_item() {
     );
 }
 
+/// 取り込み・更新・下書きの有効化で、項目に取り込み元の短い名前のタグを足す。手で付けたタグは残す。
+#[tokio::test]
+async fn imported_items_get_the_source_name_as_a_tag() {
+    use kotoyose_domain::TagKind;
+    let state = state(None);
+    let record = install(
+        &state,
+        &[("alpha", "v1")],
+        vec![draft("srv", "one")],
+        &["srv"],
+    )
+    .await;
+    let tags = |kind, name: &'static str| {
+        let state = state.clone();
+        async move {
+            state.tags.all().await.unwrap()[&kind]
+                .get(name)
+                .cloned()
+                .unwrap_or_default()
+        }
+    };
+    assert_eq!(tags(TagKind::Skill, "alpha").await, ["origin"]);
+
+    state
+        .tags
+        .replace(TagKind::Skill, "alpha", &["mine".into()])
+        .await
+        .unwrap();
+    update(
+        &state,
+        &record.id,
+        &[("alpha", "v2"), ("beta", "v1")],
+        vec![draft("srv", "one")],
+        &["srv"],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(tags(TagKind::Skill, "alpha").await, ["mine", "origin"]);
+    assert_eq!(tags(TagKind::Skill, "beta").await, ["origin"]);
+
+    apply::enable_draft(&state, &record.id, "srv", Some("renamed".into()))
+        .await
+        .unwrap();
+    assert_eq!(tags(TagKind::Mcp, "renamed").await, ["origin"]);
+}
+
 #[tokio::test]
 async fn enable_draft_name_conflict() {
     let state = state(None);

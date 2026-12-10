@@ -44,6 +44,44 @@ async fn exercise_rename_merge_keeps_first_sixteen(store: &TagStore, prefix: &st
     assert!(!all[&TagKind::Mcp].contains_key(&from));
 }
 
+/// 1 件のタグを足す。既にある (綴り違いを含む) か、16 件に達していれば何もしない。他のタグは残す。
+async fn exercise_add_keeps_existing_tags(store: &TagStore, prefix: &str) {
+    let name = format!("{prefix}-skill");
+    store
+        .replace(TagKind::Skill, &name, &strings(&["Mine"]))
+        .await
+        .unwrap();
+    store.add(TagKind::Skill, &name, "tsuzuri").await.unwrap();
+    store.add(TagKind::Skill, &name, "TSUZURI").await.unwrap();
+    let all = store.all().await.unwrap();
+    assert_eq!(&all[&TagKind::Skill][&name], &strings(&["Mine", "tsuzuri"]));
+
+    let fresh = format!("{prefix}-fresh");
+    store.add(TagKind::Mcp, &fresh, "pack").await.unwrap();
+    assert_eq!(
+        &store.all().await.unwrap()[&TagKind::Mcp][&fresh],
+        &strings(&["pack"])
+    );
+
+    let full = format!("{prefix}-full");
+    let sixteen: Vec<String> = (0..16).map(|n| format!("t{n:02}")).collect();
+    store
+        .replace(TagKind::Skill, &full, &sixteen)
+        .await
+        .unwrap();
+    store.add(TagKind::Skill, &full, "extra").await.unwrap();
+    assert_eq!(
+        &store.all().await.unwrap()[&TagKind::Skill][&full],
+        &sixteen
+    );
+}
+
+#[tokio::test]
+async fn memory_add_keeps_existing_tags() {
+    let store = TagStore::new(StoragePool::memory());
+    exercise_add_keeps_existing_tags(&store, "memadd").await;
+}
+
 #[tokio::test]
 async fn memory_rename_merge_keeps_first_sixteen() {
     let store = TagStore::new(StoragePool::memory());
@@ -67,6 +105,7 @@ async fn postgres_rename_merges_keep_the_documented_rules() {
     let store = TagStore::new(pool.clone());
     exercise_rename_merge_keeps_first_spelling(&store, &format!("{base}-a")).await;
     exercise_rename_merge_keeps_first_sixteen(&store, &format!("{base}-b")).await;
+    exercise_add_keeps_existing_tags(&store, &format!("{base}-c")).await;
     sqlx::query("DELETE FROM kotoyose.tags WHERE name LIKE $1")
         .bind(format!("{base}%"))
         .execute(&pool)

@@ -339,3 +339,22 @@ fn validation_rejects_one_past_each_length_limit() {
         assert!(spec(input).validate().is_err(), "{field}");
     }
 }
+
+/// 取り込み元の短い名前: リポジトリ名、パッケージ名 (scope を除く)、フォルダー名、プラグイン名。
+#[test]
+fn short_name_is_the_repository_package_folder_or_plugin() {
+    assert_eq!(spec(github()).short_name(), "r");
+    assert_eq!(
+        spec(json!({"kind":"npm","package":"@scope/mcp-pack","version":"1.0.0"})).short_name(),
+        "mcp-pack"
+    );
+    assert_eq!(
+        spec(json!({"kind":"local","path":"/home/u/skills-kit/"})).short_name(),
+        "skills-kit"
+    );
+    assert_eq!(
+        spec(json!({"kind":"marketplace","catalog":{"kind":"github","repo":"o/market"},"plugin":"superpowers"}))
+            .short_name(),
+        "superpowers"
+    );
+}

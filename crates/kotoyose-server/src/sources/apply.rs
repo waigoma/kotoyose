@@ -17,6 +17,7 @@ pub(crate) use super::declared::{clear_declared_origin, set_declared_origin};
 pub(crate) use super::drafts::{discard_draft, enable_draft};
 use super::{
     find, load_all, skill_digest,
+    tagging::tag_items,
     transaction::{Change, LibraryWrite, commit, library_files},
 };
 use crate::{error::AppError, state::AppState};
@@ -243,6 +244,7 @@ pub(crate) async fn install(
         },
     )
     .await?;
+    tag_items(state, &record.origin, &record.items).await;
     Ok(record)
 }
 
@@ -378,6 +380,7 @@ pub(crate) async fn update(
         },
     )
     .await?;
+    tag_items(state, &record.origin, &record.items).await;
     Ok((record, detached))
 }
 

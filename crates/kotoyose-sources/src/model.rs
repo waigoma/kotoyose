@@ -268,6 +268,24 @@ impl SourceSpec {
         }
     }
 
+    /// 短い名前: GitHub はリポジトリ名、npm は scope を除いたパッケージ名、ローカルはフォルダー名、
+    /// マーケットプレイスはプラグイン名。取り込んだ項目に付けるタグに使う。
+    pub fn short_name(&self) -> String {
+        let last = |text: &str| {
+            text.trim_end_matches('/')
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        match self {
+            Self::Github(spec) => last(&spec.repo),
+            Self::Npm(spec) => last(&spec.package),
+            Self::Local(spec) => last(&spec.path),
+            Self::Marketplace(spec) => spec.plugin.clone(),
+        }
+    }
+
     /// 参照や版を含む表示名を返す。
     pub fn label(&self) -> String {
         self.describe(SourceText::Label)

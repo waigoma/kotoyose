@@ -5,6 +5,7 @@ use kotoyose_sources::model::{ItemKind, ItemRef};
 
 use super::{
     find,
+    tagging::tag_items,
     transaction::{Change, commit},
 };
 use crate::{error::AppError, state::AppState};
@@ -42,11 +43,13 @@ pub(crate) async fn enable_draft(
     record
         .items
         .retain(|item| !(item.kind == ItemKind::Mcp && item.name == target));
-    record.items.push(ItemRef {
+    let item = ItemRef {
         kind: ItemKind::Mcp,
         name: target.clone(),
         digest: None,
-    });
+    };
+    record.items.push(item.clone());
+    let origin = record.origin.clone();
     commit(
         state,
         &mut config,
@@ -58,6 +61,7 @@ pub(crate) async fn enable_draft(
         },
     )
     .await?;
+    tag_items(state, &origin, &[item]).await;
     Ok(target)
 }
 
