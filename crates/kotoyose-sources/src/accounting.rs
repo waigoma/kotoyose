@@ -29,8 +29,9 @@ pub(crate) fn valid_relative_path(path: &str) -> bool {
             .all(|part| !matches!(part, "" | "." | "..") && part.trim() == part)
 }
 
+/// ソース全体の読み取りで除外するファイルの理由。スキル内の階層の上限はスキルを見つけた後に確かめる。
 pub(crate) fn file_skip_reason(path: &str, size: u64, limits: &Limits) -> Option<SkipReason> {
-    if path.split('/').count() > limits.depth {
+    if path.split('/').count() > limits.scan_depth {
         return Some(SkipReason::TooDeep);
     }
     if size > limits.file_bytes as u64 {

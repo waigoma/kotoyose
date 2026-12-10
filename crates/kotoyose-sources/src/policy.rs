@@ -156,7 +156,10 @@ pub struct Limits {
     pub members: usize,
     pub file_bytes: usize,
     pub files_per_skill: usize,
+    /// スキル内の相対パスの最大階層数。スキルのルートから数え、Library の格納上限と同じ値にする。
     pub depth: usize,
+    /// ソース全体を読むときの最大階層数。スキルのルートより上 (`skills/<name>/` など) の分も含む。
+    pub scan_depth: usize,
     pub redirects: usize,
     pub timeout: Duration,
 }
@@ -174,6 +177,8 @@ impl Limits {
         file_bytes: SkillLimits::DEFAULT.file_bytes,
         files_per_skill: 256,
         depth: 8,
+        // スキルのルートが 8 階層目までにあれば、その中の 8 階層まで読める。
+        scan_depth: 16,
         redirects: 5,
         timeout: Duration::from_secs(60),
     };

@@ -112,7 +112,7 @@ fn oversized_file_is_skipped() {
     });
     let limits = Limits {
         file_bytes: 1,
-        depth: 1,
+        scan_depth: 1,
         ..Limits::DEFAULT
     };
     let (tree, skipped) = extract_tar_gz(&bytes, 0, "", &limits).unwrap();
@@ -188,6 +188,24 @@ fn kept_byte_cap_applies_to_both_readers() {
             matches!(result, Err(SourceError::TooLarge(message)) if message == "selected folder exceeds 1 bytes")
         );
     }
+}
+
+/// スキル内の階層はスキルのルートから数えるので、ソースのルートからの階層では 8 を超えても読む。
+#[test]
+fn deep_skill_files_under_a_collection_are_read() {
+    let deep = "skills/kit/templates/assets/admin/js/pages/overview/index.js";
+    let bytes = gzip(|tar| member(tar, deep.as_bytes(), EntryType::Regular, b"1"));
+    let (tree, skipped) = extract_tar_gz(&bytes, 0, "", &Limits::DEFAULT).unwrap();
+    assert_eq!(tree.paths().collect::<Vec<_>>(), [deep]);
+    assert!(skipped.is_empty());
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(deep);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"1").unwrap();
+    let (tree, skipped) = read_local_tree(dir.path(), &Limits::DEFAULT).unwrap();
+    assert_eq!(tree.paths().collect::<Vec<_>>(), [deep]);
+    assert!(skipped.is_empty());
 }
 
 #[cfg(unix)]

@@ -78,7 +78,7 @@ impl LocalWalk<'_> {
             } else if !valid_relative_path(&relative) {
                 skip(&mut self.skipped, &relative, SkipReason::InvalidPath);
             } else if metadata.is_dir() {
-                if relative.split('/').count() < self.limits.depth {
+                if relative.split('/').count() < self.limits.scan_depth {
                     self.read_directory(&path, &format!("{relative}/"))?;
                 } else {
                     skip(&mut self.skipped, &relative, SkipReason::TooDeep);

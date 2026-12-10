@@ -259,6 +259,17 @@ fn skill_candidate(
     let subtree = tree.subtree(&dir);
     let files: Vec<_> = subtree
         .paths()
+        .filter(|relative| {
+            // スキル内の階層はスキルのルートから数える (Library の格納上限と同じ基準)。
+            let fits = relative.split('/').count() <= limits.depth;
+            if !fits {
+                skipped.push(Skipped {
+                    path: format!("{prefix}{relative}"),
+                    reason: SkipReason::TooDeep,
+                });
+            }
+            fits
+        })
         .map(|relative| {
             let bytes = subtree.get(relative).expect("enumerated file exists");
             (

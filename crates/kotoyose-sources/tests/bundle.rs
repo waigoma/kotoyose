@@ -194,6 +194,34 @@ fn non_utf8_skill_file_is_kept_as_binary() {
     );
 }
 
+/// スキル内の階層の上限 (`depth`) は、ソースのルートではなくスキルのルートから数える。
+#[test]
+fn skill_depth_is_counted_from_the_skill_root() {
+    let kept = "skills/kit/a/b/c/d/e/f/g/kept.md";
+    let deep = "skills/kit/a/b/c/d/e/f/g/h/deep.md";
+    let bundle = interpret(
+        tree(&[("skills/kit/SKILL.md", "# Kit"), (kept, "k"), (deep, "d")]),
+        vec![],
+        LayoutHint::Auto,
+        "fallback",
+        &Limits::DEFAULT,
+    )
+    .unwrap();
+    let paths: Vec<_> = bundle.skills[0]
+        .files
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(paths, ["SKILL.md", "a/b/c/d/e/f/g/kept.md"]);
+    assert_eq!(
+        bundle.skipped,
+        [Skipped {
+            path: deep.into(),
+            reason: SkipReason::TooDeep,
+        }]
+    );
+}
+
 #[test]
 fn no_skill_found_is_invalid() {
     assert!(
