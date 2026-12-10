@@ -1,4 +1,4 @@
-# Kotoyose v2.4.0 (Pure Rust)
+# Kotoyose v2.4.1 (Pure Rust)
 
 **ことばひとつで、いつもの AI を呼び寄せる。**
 
@@ -36,11 +36,11 @@ Linux で隔離実行 (`place: isolated`) を使う場合は `bwrap` が必要�
 PostgreSQL は任意です。未設定の場合、Host はインメモリで動作します。
 
 公開リポジトリの GitHub Releases から `kotoyose-<版>-linux-x64.tar.gz` と対応する `.sha256` を同じディレクトリにダウンロードします。
-以下の `2.4.0` は、ダウンロードした版に置き換えてください。
+以下の `2.4.1` は、ダウンロードした版に置き換えてください。
 SHA-256 の照合に成功すると展開に進みます。
 
 ```sh
-version=2.4.0
+version=2.4.1
 archive="kotoyose-${version}-linux-x64.tar.gz"
 sha256sum -c "${archive}.sha256" && tar -xzf "$archive" && cd "kotoyose-${version}"
 ```
@@ -108,7 +108,7 @@ MCP の headers / env には `secret:NAME` で Secrets を参照でき、Console
 
 ## Windows と Linux の Child
 
-`kotoyose-child-app` v2.4.0 は Pure Rust の子機エージェントです。
+`kotoyose-child-app` v2.4.1 は Pure Rust の子機エージェントです。
 Windows インストーラーは 14 MB で、Python の同梱はありません。
 Host に `KOTOYOSE_CHILD_PORT=8443` を設定して mTLS WebSocket を有効にし、Child の登録後、子機側で provider と workspace を許可します。
 `Operation::Turn` / `Status` / `Quota` / `SessionCollect` と、`app-update/1` による自動更新に対応します。
