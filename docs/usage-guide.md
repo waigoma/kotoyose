@@ -1,4 +1,4 @@
-# Kotoyose v2.4.1 利用ガイド
+# Kotoyose v2.4.2 利用ガイド
 
 ## v2.2 の新しい画面と設定の地図
 
@@ -45,11 +45,11 @@ Linux で隔離実行 (`place: isolated`) を使う場合は `bwrap` が必要�
 PostgreSQL は任意です。未設定の場合、Host はインメモリで動作します。
 
 公開リポジトリの GitHub Releases から `kotoyose-<版>-linux-x64.tar.gz` と対応する `.sha256` を同じディレクトリにダウンロードします。
-以下の `2.4.1` は、ダウンロードした版に置き換えてください。
+以下の `2.4.2` は、ダウンロードした版に置き換えてください。
 SHA-256 の照合に成功すると展開に進みます。
 
 ```sh
-version=2.4.1
+version=2.4.2
 archive="kotoyose-${version}-linux-x64.tar.gz"
 sha256sum -c "${archive}.sha256" && tar -xzf "$archive" && cd "kotoyose-${version}"
 ```
@@ -340,9 +340,10 @@ Console の `Sources` (`#/sources`) で、外部の skill や plugin を Library
 
 - **token の Secret**: 私有リポジトリは、Secrets に登録した GitHub token の名前を指定して取得します (`git` コマンドは使いません)。token は `api.github.com` にだけ送り、エラー表示やログには出しません。token が無い・誤っている場合は「repository not found or private: set a token secret」と表示します。
 - **接続先**: `api.github.com`、`codeload.github.com`、`registry.npmjs.org` だけに HTTPS で接続します。ローカルフォルダには、Library のリンク型と同じ制限 (Kotoyose のデータ領域・`/proc`・資格情報のディレクトリは不可) がかかります。
-- **取り込めるファイル**: 1 ファイルと 1 skill 全体のサイズ上限は Settings › Limits の値 (既定は 2 MiB / 16 MiB) で、1 skill あたり 256 ファイル、深さ 8 までです。UTF-8 でないファイル (画像など) はバイナリのまま取り込みます。`SKILL.md` だけは UTF-8 テキストが必要です。リンク・特殊ファイル・上限を超えるものはプレビューの `Skipped` / `Not imported` に表示し、取り込みません。npm は tarball を取得するだけで、install script の実行も依存パッケージの導入もしません。
+- **取り込めるファイル**: 1 ファイルと 1 skill 全体のサイズ上限は Settings › Limits の値 (既定は 2 MiB / 16 MiB) で、1 skill あたり 256 ファイル、skill のフォルダーから数えて深さ 8 までです。UTF-8 でないファイル (画像など) はバイナリのまま取り込みます。`SKILL.md` だけは UTF-8 テキストが必要です。リンク・特殊ファイル・上限を超えるものはプレビューの `Skipped` / `Not imported` に表示し、取り込みません。npm は tarball を取得するだけで、install script の実行も依存パッケージの導入もしません。
 - **plugin の MCP は下書き**: plugin に含まれる MCP サーバーは、MCPs に `Draft` として表示されます。どの alias にも接続されず、起動もされません。警告 (Secret に置換した `${NAME}`、置換できない `${VAR}`、`${CLAUDE_PLUGIN_ROOT}`、`npx` / `uvx` / `node` など runtime が必要なコマンド) を読んで確認し、`Enable…` で MCP として登録します。不要な下書きは破棄できます。
-- **更新の確認**: 自動では更新しません。`Check` (1 件) または `Check all for updates` を押したときだけ取得元を調べ、`Up to date` / `Update available` / `Not pinned` / `Check failed: <理由>` と確認時刻を表示します。branch を追跡する場合は branch の先頭、tag の場合はリポジトリの最新の tag、commit の場合は既定の branch の先頭、npm は `latest` の版と比べます。`Update` は差分をプレビューしてから適用し、Library で編集済みの skill があるときは `Keep my version` か `Overwrite` を選びます。取得元から消えた skill は追跡対象から外れるだけで、Library の本文は消えません。
+- **更新の確認**: 自動では更新しません。`Check` (1 件) または `Check all for updates` を押したときだけ取得元を調べ、`Up to date` / `Update available` / `Not pinned` / `Check failed: <理由>` と確認時刻を表示します。branch を追跡する場合は branch の先頭、tag の場合はリポジトリの最新の tag、commit の場合は既定の branch の先頭、npm は `latest` の版と比べます。`Update` は差分をプレビューしてから適用し、Library で編集済みの skill があるときは `Keep my version` か `Overwrite` を選びます。前回の取り込み・更新でチェックを外した skill と MCP 下書きは、外した状態で始まります。最新と確認できた取り込み元には `Update…` を表示しません。取得元から消えた skill は追跡対象から外れるだけで、Library の本文は消えません。
+- **取り込み元のタグ**: 取り込み・更新・下書きの有効化のときに、項目へ取り込み元の短い名前 (GitHub はリポジトリ名、npm は scope を除いたパッケージ名、ローカルはフォルダー名、marketplace は plugin 名) のタグを足します。手で付けたタグは残り、16 件に達しているときは足しません。外したタグは次の更新で付き直します。
 - **手動登録した MCP の出所**: MCP の詳細で npm または GitHub の出所を宣言すると、同じ `Check` で更新を確認できます。宣言だけで、MCP の定義は書き換えません。
 - **取り込まないもの**: plugin の commands、agents、hooks、output styles、LSP servers、依存パッケージの導入は行いません。プレビューに対象外として表示します。
 - **忘れる**: `Forget source` は取り込み元の記録を消すだけで、取り込んだ skill や有効化した MCP は残ります (管理型の skill として使い続けられます)。
@@ -669,7 +670,7 @@ Child の設定画面の Providers から Claude、Codex、Grok、Cursor、Antig
 Windows では Antigravity のログインを疑似コンソール (ConPTY) で実行します。
 画面でログインに失敗した場合や、CLI が画面からのログインに対応しない場合は、端末で実行するコマンドを表示します。
 
-`kotoyose-child-app` v2.4.1 は Pure Rust の子機です。
+`kotoyose-child-app` v2.4.2 は Pure Rust の子機です。
 Windows インストーラーは 14 MB で、Python の同梱はありません。
 Host に `KOTOYOSE_CHILD_PORT=8443` を設定すると、`:8443` の mTLS WebSocket リスナーが有効になります。
 必要に応じて `KOTOYOSE_CHILD_BIND` で bind 先を制限します。
