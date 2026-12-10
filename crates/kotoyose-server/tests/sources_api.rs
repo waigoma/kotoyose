@@ -182,6 +182,7 @@ async fn list_shows_declared_origin_with_item_view() {
         }],
         drafts: vec![],
         last_check: None,
+        declined: Default::default(),
     };
     store(&state, &rec).await;
     let (_, body) = get_json(&app, "/admin/sources").await;

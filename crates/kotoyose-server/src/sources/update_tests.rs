@@ -170,6 +170,37 @@ async fn update_rewrites_unmodified_skills_and_refreshes_description() {
     assert_eq!(load_all(&state).await.unwrap(), vec![updated]);
 }
 
+/// 選ばなかった候補を記録に残し、次の更新の初期選択に使う。更新で選び直せば記録も変わる。
+#[tokio::test]
+async fn install_and_update_remember_declined_candidates() {
+    let state = state(None);
+    let skills = [("a", "A"), ("b", "B"), ("c", "C")];
+    let record = apply::install(
+        &state,
+        origin(),
+        resolved(&origin()),
+        bundle_of(&skills, vec![draft("d1", "run"), draft("d2", "run")]),
+        selection(&["a"], &["d1"]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(record.declined.skills, ["b", "c"]);
+    assert_eq!(record.declined.mcp_drafts, ["d2"]);
+
+    let (record, _) = apply::update(
+        &state,
+        &record.id,
+        resolved(&origin()),
+        bundle_of(&[("a", "A"), ("b", "B"), ("c", "C"), ("new", "N")], vec![]),
+        selection(&["a", "b", "new"], &[]),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(record.declined.skills, ["c"]);
+    assert!(record.declined.mcp_drafts.is_empty());
+}
+
 #[tokio::test]
 async fn update_refuses_locally_modified_without_choice() {
     let state = state(None);

@@ -50,7 +50,8 @@ function metadataBlock(source) {
 function actionsBlock(source, { onChecked, onUpdate, onForgotten }) {
   const status = errorLine();
   const checkBtn = el("button", { class: "btn", type: "button", "data-source-action": "check" }, "Check now");
-  const updateBtn = source.kind === "declared"
+  // Declared origins cannot be re-imported, and an up-to-date source has nothing to update.
+  const updateBtn = source.kind === "declared" || source.check?.state === "up_to_date"
     ? null
     : el("button", { class: "btn btn-primary", type: "button" }, "Update…");
   let forgetBtn = null;

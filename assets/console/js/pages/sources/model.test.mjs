@@ -219,6 +219,15 @@ test("selectionFromPreview, selectionConflicts, installBody, and updateBody", ()
 
   // Unchanged exists, other_source, and invalid_name conflicts are reported.
   assert.deepEqual(selectionConflicts(selection, preview), ["brainstorming", "other", "bad name"]);
+
+  // An update preview starts from the server's `selected` (what was left out last time stays out).
+  const remembered = selectionFromPreview({
+    ...preview,
+    skills: preview.skills.map((skill, index) => ({ ...skill, selected: index !== 1 })),
+    mcp_drafts: preview.mcp_drafts.map((draft) => ({ ...draft, selected: draft.name !== "fs" })),
+  });
+  assert.deepEqual(remembered.skills.map((skill) => skill.include), [true, false, true, true]);
+  assert.deepEqual(remembered.drafts.map((draft) => draft.include), [true, false]);
   const conflictMap = selectionConflictMap(selection, preview);
   assert.deepEqual(conflictMap.get("skills/b"), { code: "exists", name: "brainstorming" });
   assert.deepEqual(conflictMap.get("skills/c"), { code: "other_source", name: "other" });

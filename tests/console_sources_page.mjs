@@ -203,13 +203,16 @@ test("source_detail_shows_metadata_items_check_and_update", async () => {
   assert.ok(links.includes("#/skills/review"), "links to skill review");
   assert.ok(links.includes("#/mcps/docs"), "links to mcp docs");
 
+  await button("Update…").fire("click");
+  assert.equal(location.hash, "#/sources/src-gh/update");
+
+  // An up-to-date source has nothing to update, so the button goes away.
+  await mount(["src-gh"]);
   await button("Check now").fire("click");
   await flush();
   assert.deepEqual(checkedIds, ["src-gh"]);
   assert.match(panel().textContent, /Up to date/);
-
-  await button("Update…").fire("click");
-  assert.equal(location.hash, "#/sources/src-gh/update");
+  assert.ok(!buttons(panel()).some((node) => node.textContent === "Update…"), "up-to-date source hides Update…");
 
   // Removed item is muted with no link; declared source has no Update… button.
   await mount(["src-rate"]);

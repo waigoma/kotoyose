@@ -192,6 +192,34 @@ pub struct SourceRecord {
     pub drafts: Vec<McpDraft>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_check: Option<CheckResult>,
+    /// 前回の取り込み・更新で選ばれなかった候補。次の更新の初期選択に使う。
+    #[serde(default, skip_serializing_if = "Declined::is_empty")]
+    pub declined: Declined,
+}
+
+/// 取り込み・更新で選ばれなかった候補。スキルは取り込み元での位置 (`source_path`)、MCP 下書きは名前で持つ。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Declined {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_drafts: Vec<String>,
+}
+
+impl Declined {
+    pub fn is_empty(&self) -> bool {
+        self.skills.is_empty() && self.mcp_drafts.is_empty()
+    }
+
+    /// 前回選ばれなかったスキルか。
+    pub fn skill(&self, source_path: &str) -> bool {
+        self.skills.iter().any(|path| path == source_path)
+    }
+
+    /// 前回選ばれなかった MCP 下書きか。
+    pub fn mcp_draft(&self, name: &str) -> bool {
+        self.mcp_drafts.iter().any(|draft| draft == name)
+    }
 }
 
 /// 更新確認の時刻と結果。

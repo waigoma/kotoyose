@@ -65,6 +65,7 @@ fn record(origin: SourceSpec, provenance: Provenance) -> SourceRecord {
         items: vec![],
         drafts: vec![],
         last_check: None,
+        declined: Default::default(),
     }
 }
 

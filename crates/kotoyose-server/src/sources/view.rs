@@ -7,8 +7,8 @@ use kotoyose_sources::{
     bundle::{Bundle, Ignored, Layout, SkillCandidate},
     marketplace::{Catalog, PluginSource},
     model::{
-        CheckResult, DraftWarning, ItemKind, ItemRef, McpDraft, Pin, Provenance, Resolved,
-        SourceRecord, SourceSpec, UpdateState,
+        CheckResult, Declined, DraftWarning, ItemKind, ItemRef, McpDraft, Pin, Provenance,
+        Resolved, SourceRecord, SourceSpec, UpdateState,
     },
     tree::Skipped,
 };
@@ -331,6 +331,11 @@ impl PreviewContext<'_> {
             .then_some("exists")
     }
 
+    /// 初期選択。更新では、前回選ばれなかった候補だけを外す。
+    fn declined(&self) -> Option<&Declined> {
+        self.own.map(|record| &record.declined)
+    }
+
     fn draft_conflict(&self, draft: &McpDraft) -> Option<&'static str> {
         (self.config.mcps.contains_key(&draft.name) && !self.owns(ItemKind::Mcp, &draft.name))
             .then_some("exists")
@@ -346,6 +351,8 @@ pub(crate) struct PreviewSkill {
     bytes: usize,
     conflict: Option<&'static str>,
     modified: bool,
+    /// 選択欄の初期値。
+    selected: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -354,6 +361,8 @@ pub(crate) struct PreviewDraft {
     server: Value,
     warnings: Vec<String>,
     conflict: Option<&'static str>,
+    /// 選択欄の初期値。
+    selected: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -421,6 +430,9 @@ pub(crate) fn preview_view(
                 conflict: ctx.skill_conflict(skill),
                 modified: ctx.owns(ItemKind::Skill, &skill.name)
                     && ctx.modified.contains(&skill.name),
+                selected: !ctx
+                    .declined()
+                    .is_some_and(|declined| declined.skill(&skill.source_path)),
             })
             .collect(),
         mcp_drafts: bundle
@@ -431,6 +443,9 @@ pub(crate) fn preview_view(
                 server: masked_server(&draft.name, &draft.server),
                 warnings: draft.warnings.iter().map(warning_text).collect(),
                 conflict: ctx.draft_conflict(draft),
+                selected: !ctx
+                    .declined()
+                    .is_some_and(|declined| declined.mcp_draft(&draft.name)),
             })
             .collect(),
         ignored: bundle.ignored.iter().map(ignored_note).collect(),
@@ -491,6 +506,7 @@ mod tests {
             items,
             drafts: vec![],
             last_check: None,
+            declined: Default::default(),
         }
     }
 
@@ -676,6 +692,80 @@ mod tests {
         assert_eq!(ctx.draft_conflict(&draft("owned")), None);
         assert_eq!(ctx.draft_conflict(&draft("loose")), Some("exists"));
         assert_eq!(ctx.draft_conflict(&draft("new")), None);
+    }
+
+    #[test]
+    fn update_preview_preselects_everything_except_declined_candidates() {
+        let config = ConfigV2::default();
+        let mut own = record("own", vec![]);
+        own.declined = Declined {
+            skills: vec!["skipped".into()],
+            mcp_drafts: vec!["off".into()],
+        };
+        let records = [own.clone()];
+        let (modified, orphans) = (BTreeSet::new(), BTreeSet::new());
+        let ctx = PreviewContext {
+            config: &config,
+            records: &records,
+            own: Some(&own),
+            modified: &modified,
+            orphans: &orphans,
+        };
+        let draft = |name: &str| McpDraft {
+            name: name.into(),
+            server: McpServer::Stdio {
+                command: "run".into(),
+                args: vec![],
+                env: Default::default(),
+            },
+            warnings: vec![],
+        };
+        let bundle = Bundle {
+            layout: kotoyose_sources::bundle::Layout::SkillCollection,
+            skills: vec![candidate("kept"), candidate("skipped"), candidate("fresh")],
+            mcp_drafts: vec![draft("on"), draft("off")],
+            ignored: vec![],
+            skipped: vec![],
+        };
+        let resolved = Resolved {
+            concrete: origin(),
+            pin: Pin::Content {
+                sha256: "abcdef0123456789".into(),
+            },
+            catalog_pin: None,
+        };
+        let view = json!(preview_view(origin(), resolved.clone(), &bundle, &ctx));
+        let selected = |list: &str| -> Vec<(String, bool)> {
+            view[list]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| {
+                    (
+                        item["name"].as_str().unwrap().to_owned(),
+                        item["selected"].as_bool().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            selected("skills"),
+            [
+                ("kept".into(), true),
+                ("skipped".into(), false),
+                ("fresh".into(), true)
+            ]
+        );
+        assert_eq!(
+            selected("mcp_drafts"),
+            [("on".into(), true), ("off".into(), false)]
+        );
+
+        // 新規追加のプレビューは、すべて選んだ状態で始める。
+        let ctx = PreviewContext { own: None, ..ctx };
+        let view = json!(preview_view(origin(), resolved, &bundle, &ctx));
+        assert_eq!(view["skills"][1]["selected"], true);
+        assert_eq!(view["mcp_drafts"][1]["selected"], true);
     }
 
     #[test]

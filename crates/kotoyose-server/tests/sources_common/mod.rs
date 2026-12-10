@@ -160,6 +160,7 @@ pub fn record(id: &str, origin: SourceSpec, items: Vec<ItemRef>) -> SourceRecord
         items,
         drafts: vec![],
         last_check: None,
+        declined: Default::default(),
     }
 }
 

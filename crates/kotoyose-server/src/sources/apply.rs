@@ -7,7 +7,9 @@ use kotoyose_domain::{
 };
 use kotoyose_sources::{
     bundle::{Bundle, SkillCandidate},
-    model::{ItemKind, ItemRef, McpDraft, Provenance, Resolved, SourceRecord, SourceSpec},
+    model::{
+        Declined, ItemKind, ItemRef, McpDraft, Provenance, Resolved, SourceRecord, SourceSpec,
+    },
 };
 use serde::Deserialize;
 
@@ -29,6 +31,28 @@ pub(crate) struct SkillPick {
 pub(crate) struct Selection {
     pub skills: Vec<SkillPick>,
     pub mcp_drafts: Vec<String>,
+}
+
+impl Selection {
+    /// バンドルの候補のうち、この選択に含まれないもの。
+    fn declined(&self, bundle: &Bundle) -> Declined {
+        Declined {
+            skills: bundle
+                .skills
+                .iter()
+                .map(|skill| &skill.source_path)
+                .filter(|path| !self.skills.iter().any(|pick| &pick.source_path == *path))
+                .cloned()
+                .collect(),
+            mcp_drafts: bundle
+                .mcp_drafts
+                .iter()
+                .map(|draft| &draft.name)
+                .filter(|name| !self.mcp_drafts.contains(name))
+                .cloned()
+                .collect(),
+        }
+    }
 }
 
 /// 手元で編集されたスキルを更新で扱う方法。
@@ -171,6 +195,7 @@ pub(crate) async fn install(
         ));
     }
 
+    let declined = selection.declined(&bundle);
     let orphans = orphan_names(state, &config, &selection.skills, &BTreeSet::new()).await?;
     let skills = select_skills(
         &config,
@@ -205,6 +230,7 @@ pub(crate) async fn install(
         items,
         drafts,
         last_check: None,
+        declined,
     };
     commit(
         state,
@@ -289,6 +315,7 @@ pub(crate) async fn update(
         .filter(|item| item.kind == ItemKind::Skill)
         .map(|item| item.name.as_str())
         .collect();
+    let declined = selection.declined(&bundle);
     let orphans = orphan_names(state, &config, &selection.skills, &owned).await?;
     let skills = select_skills(&config, &bundle, &selection.skills, &owned, &orphans)?;
     let drafts = refresh_drafts(
@@ -337,6 +364,7 @@ pub(crate) async fn update(
         items,
         drafts,
         last_check: None,
+        declined,
         ..previous.clone()
     };
     commit(

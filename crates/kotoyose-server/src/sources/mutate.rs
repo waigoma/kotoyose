@@ -273,6 +273,7 @@ mod tests {
             items: vec![],
             drafts: vec![],
             last_check: None,
+            declined: Default::default(),
         };
         let err = run_check(&state, &record).await.unwrap_err();
         assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);

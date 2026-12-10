@@ -325,17 +325,20 @@ export function updateLabel(check) {
   return formatter ? formatter(check) : { text: String(check.state), tone: "muted" };
 }
 
-/** Build the initial editable selection from a preview response. */
+/**
+ * Build the initial editable selection from a preview response. The server's `selected` leaves out what was left
+ * out on the previous install or update; anything else (and an older server without the field) starts included.
+ */
 export function selectionFromPreview(preview) {
   return {
     skills: (preview?.skills || []).map((skill) => ({
       source_path: skill.source_path,
       name: skill.name,
-      include: true,
+      include: skill.selected !== false,
     })),
     drafts: (preview?.mcp_drafts || []).map((draft) => ({
       name: draft.name,
-      include: true,
+      include: draft.selected !== false,
     })),
   };
 }

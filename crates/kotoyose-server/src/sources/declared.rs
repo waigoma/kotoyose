@@ -44,6 +44,7 @@ pub(crate) async fn set_declared_origin(
             }],
             drafts: vec![],
             last_check: None,
+            declined: Default::default(),
         },
     };
     save(state, &record).await?;
