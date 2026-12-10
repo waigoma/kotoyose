@@ -349,7 +349,7 @@ fn short_name_is_the_repository_package_folder_or_plugin() {
         "mcp-pack"
     );
     assert_eq!(
-        spec(json!({"kind":"local","path":"/home/u/skills-kit/"})).short_name(),
+        spec(json!({"kind":"local","path":"/srv/skills-kit/"})).short_name(),
         "skills-kit"
     );
     assert_eq!(
