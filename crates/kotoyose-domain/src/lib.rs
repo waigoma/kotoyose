@@ -29,4 +29,4 @@ pub use pricing::{ModelPrice, PriceEntry, bundled_prices, family_and_version};
 pub use skill_content::{SKILL_LIMITS_KEY, SkillContent, SkillLimits};
 pub use suggest::{Suggestion, suggest_components};
 pub use tags::{TAG_MAX_CHARS, TAG_MAX_COUNT, TagKind, normalize_tags};
-pub use toolset_refs::{ToolsetRef, rewrite_toolset_refs};
+pub use toolset_refs::{ToolsetRef, remove_toolset_refs, rewrite_toolset_refs};

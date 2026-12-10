@@ -574,6 +574,49 @@ async fn rename_updates_all_aliases_and_preserves_definition_atomically() {
     assert!(saved == *config);
 }
 
+/// 参照されている MCP も削除でき、alias / toolset の参照は外れる。
+#[tokio::test]
+async fn delete_detaches_alias_and_toolset_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    let server = mcp(json!({"type":"stdio","command":"sh"}));
+    let (state, app) = app_with(
+        vec![("gone", server.clone()), ("kept", server)],
+        None,
+        Some(path.clone()),
+    );
+    {
+        let mut config = state.config.write().await;
+        config.connections = ConfigV2::from_yaml_str("version: 2\nconnections:\n  local: {driver: openai, auth: {kind: local_llm, base_url: 'http://localhost:9'}}\n").unwrap().connections;
+        config.aliases.insert(
+            "agent".into(),
+            kotoyose_domain::Alias {
+                connection: "local".into(),
+                model: "m".into(),
+                mcps: vec!["gone".into(), "kept".into()],
+                ..Default::default()
+            },
+        );
+        config.toolsets.insert(
+            "kit".into(),
+            kotoyose_domain::Toolset {
+                mcps: vec!["kept".into(), "gone".into()],
+                ..Default::default()
+            },
+        );
+    }
+    state.persist_config().await.unwrap();
+
+    let (status, body) = call(&app, "DELETE", "/admin/mcps/gone", None, true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let config = state.config.read().await;
+    assert!(!config.mcps.contains_key("gone"));
+    assert_eq!(config.aliases["agent"].mcps, ["kept"]);
+    assert_eq!(config.toolsets["kit"].mcps, ["kept"]);
+    let saved = ConfigV2::from_yaml_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(saved == *config);
+}
+
 #[tokio::test]
 async fn rename_config_failure_keeps_old_definition() {
     let dir = tempfile::tempdir().unwrap();

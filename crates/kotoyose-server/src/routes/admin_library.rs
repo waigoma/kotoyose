@@ -686,7 +686,7 @@ async fn put_entry(
     Ok(Json(json!({"status":"ok","name":name,"mode":"managed"})))
 }
 
-/// 設定から削除し、管理型の本文も消す。本文の削除失敗は記録だけして設定の削除を優先する。
+/// 設定から削除し (alias / toolset からの参照も外す)、管理型の本文も消す。本文の削除失敗は記録だけして設定の削除を優先する。
 async fn delete_entry(
     state: &AppState,
     kind: LibraryKind,
@@ -701,6 +701,7 @@ async fn delete_entry(
     if !removed {
         return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
     }
+    library::detach_entry_refs(&mut next, kind, &name);
     *guard = state.commit_config(next).await?;
     let deleted = match state.library.delete_all(kind, &name).await {
         Ok(count) => count,

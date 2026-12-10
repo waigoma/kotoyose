@@ -5,7 +5,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use kotoyose_domain::{Alias, ConfigV2, PromptFile, SkillDef};
+use kotoyose_domain::{Alias, ConfigV2, PromptFile, SkillDef, Toolset};
 use kotoyose_server::{AdminAuthConfig, AppState, build_router};
 use kotoyose_storage::{LibraryKind, StoragePool};
 use serde_json::{Value, json};
@@ -289,6 +289,58 @@ async fn rename_moves_documents_and_alias_references() {
     );
     let saved = ConfigV2::from_yaml_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
     assert_eq!(saved.aliases["agent"].skills, ["new"]);
+}
+
+/// 参照されている項目 (リンク先が消えたものを含む) も削除でき、alias / toolset の参照は外れる。
+#[tokio::test]
+async fn delete_detaches_alias_and_toolset_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("config.yml");
+    let mut config: ConfigV2 = ConfigV2::from_yaml_str(
+        "version: 2\nconnections:\n  local: {driver: openai, auth: {kind: local_llm, base_url: 'http://localhost:9'}}\n",
+    )
+    .unwrap();
+    config.skills.insert(
+        "gone".into(),
+        linked_skill(&dir.path().join("missing/SKILL.md")),
+    );
+    config.skills.insert("kept".into(), SkillDef::default());
+    config.prompts.insert("rules".into(), PromptFile::default());
+    config.aliases.insert(
+        "agent".into(),
+        Alias {
+            connection: "local".into(),
+            model: "m".into(),
+            skills: vec!["gone".into(), "kept".into()],
+            prompts: vec!["rules".into()],
+            ..Default::default()
+        },
+    );
+    config.toolsets.insert(
+        "kit".into(),
+        Toolset {
+            skills: vec!["kept".into(), "gone".into()],
+            prompts: vec!["rules".into()],
+            ..Default::default()
+        },
+    );
+    let (state, app) = app_with(config, Some(&config_path));
+
+    let (status, body) = delete(&app, "/admin/skills/gone").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = delete(&app, "/admin/prompts/rules").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let config = state.config.read().await.clone();
+    assert!(!config.skills.contains_key("gone"));
+    assert!(!config.prompts.contains_key("rules"));
+    assert_eq!(config.aliases["agent"].skills, ["kept"]);
+    assert!(config.aliases["agent"].prompts.is_empty());
+    assert_eq!(config.toolsets["kit"].skills, ["kept"]);
+    assert!(config.toolsets["kit"].prompts.is_empty());
+    let saved = ConfigV2::from_yaml_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    assert_eq!(saved.aliases["agent"].skills, ["kept"]);
+    assert_eq!(saved.toolsets["kit"].skills, ["kept"]);
 }
 
 #[tokio::test]

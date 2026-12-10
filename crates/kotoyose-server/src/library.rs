@@ -6,7 +6,8 @@ use crate::error::AppError;
 use axum::http::StatusCode;
 use chrono::{DateTime, Utc};
 use kotoyose_domain::{
-    ConfigV2, PromptFile, SkillContent, SkillLimits, ToolsetRef, rewrite_toolset_refs,
+    Alias, ConfigV2, PromptFile, SkillContent, SkillLimits, ToolsetRef, remove_toolset_refs,
+    rewrite_toolset_refs,
 };
 use kotoyose_runtime::skills::SkillTree;
 use kotoyose_storage::{
@@ -92,20 +93,36 @@ pub(crate) fn rename_entry(
         }
     }
     for alias in config.aliases.values_mut() {
-        let refs = match kind {
-            LibraryKind::Prompts => &mut alias.prompts,
-            LibraryKind::Skills => &mut alias.skills,
-        };
-        refs.iter_mut()
+        alias_refs(alias, kind)
+            .iter_mut()
             .filter(|r| r.as_str() == old)
             .for_each(|r| *r = new.into());
     }
-    let toolset_kind = match kind {
+    rewrite_toolset_refs(config, toolset_ref(kind), old, new);
+    Ok(())
+}
+
+/// 項目の削除に合わせて、alias と toolset からの参照を外す。
+/// 参照が残ると設定の検証で弾かれ、リンク先が消えた項目も削除できなくなる。
+pub(crate) fn detach_entry_refs(config: &mut ConfigV2, kind: LibraryKind, name: &str) {
+    for alias in config.aliases.values_mut() {
+        alias_refs(alias, kind).retain(|r| r != name);
+    }
+    remove_toolset_refs(config, toolset_ref(kind), name);
+}
+
+fn alias_refs(alias: &mut Alias, kind: LibraryKind) -> &mut Vec<String> {
+    match kind {
+        LibraryKind::Prompts => &mut alias.prompts,
+        LibraryKind::Skills => &mut alias.skills,
+    }
+}
+
+fn toolset_ref(kind: LibraryKind) -> ToolsetRef {
+    match kind {
         LibraryKind::Prompts => ToolsetRef::Prompt,
         LibraryKind::Skills => ToolsetRef::Skill,
-    };
-    rewrite_toolset_refs(config, toolset_kind, old, new);
-    Ok(())
+    }
 }
 
 fn server_error(message: impl Into<String>) -> AppError {

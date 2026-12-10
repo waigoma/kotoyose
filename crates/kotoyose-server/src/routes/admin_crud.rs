@@ -70,7 +70,7 @@ crud!(
 );
 crud!(places, put_place, delete_place, places, None);
 
-/// MCP の削除。一覧は `admin_mcp::list` (伏せ字付き)。
+/// MCP の削除。alias / toolset からの参照も同じ書き込みで外す。一覧は `admin_mcp::list` (伏せ字付き)。
 pub async fn delete_mcp(
     _admin: RequireAdmin,
     State(state): State<Arc<AppState>>,
@@ -83,6 +83,7 @@ pub async fn delete_mcp(
     if config.mcps.remove(&name).is_none() {
         return Err(AppError::new(StatusCode::NOT_FOUND, "entry not found"));
     }
+    super::admin_mcp::detach_mcp_refs(&mut config, &name);
     *guard = state.commit_config(config).await?;
     state.mcp_status.write().await.invalidate(&name);
     cascade_tags(&state, Some(TagKind::Mcp), &name).await;
