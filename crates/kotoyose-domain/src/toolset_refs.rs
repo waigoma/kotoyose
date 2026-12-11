@@ -7,6 +7,8 @@ pub enum ToolsetRef {
     Mcp,
     Prompt,
     Skill,
+    /// 委譲先の alias。
+    Delegate,
 }
 
 fn references(toolset: &mut Toolset, kind: ToolsetRef) -> &mut Vec<String> {
@@ -14,10 +16,11 @@ fn references(toolset: &mut Toolset, kind: ToolsetRef) -> &mut Vec<String> {
         ToolsetRef::Mcp => &mut toolset.mcps,
         ToolsetRef::Prompt => &mut toolset.prompts,
         ToolsetRef::Skill => &mut toolset.skills,
+        ToolsetRef::Delegate => &mut toolset.delegates,
     }
 }
 
-/// 全 toolset の `mcps` / `prompts` / `skills` で `from` を `to` に置き換える。
+/// 全 toolset の `mcps` / `prompts` / `skills` / `delegates` で `from` を `to` に置き換える。
 pub fn rewrite_toolset_refs(config: &mut ConfigV2, kind: ToolsetRef, from: &str, to: &str) {
     for toolset in config.toolsets.values_mut() {
         for reference in references(toolset, kind)
@@ -29,7 +32,7 @@ pub fn rewrite_toolset_refs(config: &mut ConfigV2, kind: ToolsetRef, from: &str,
     }
 }
 
-/// 全 toolset の `mcps` / `prompts` / `skills` から `name` を外す。
+/// 全 toolset の `mcps` / `prompts` / `skills` / `delegates` から `name` を外す。
 pub fn remove_toolset_refs(config: &mut ConfigV2, kind: ToolsetRef, name: &str) {
     for toolset in config.toolsets.values_mut() {
         references(toolset, kind).retain(|reference| reference != name);

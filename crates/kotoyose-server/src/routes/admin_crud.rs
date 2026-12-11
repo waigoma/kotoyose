@@ -6,7 +6,9 @@ use axum::{
     extract::{Path, Query, State},
     http::{StatusCode, request::Parts},
 };
-use kotoyose_domain::{McpServer, ModelOverride, ModelRef, TagKind};
+use kotoyose_domain::{
+    ConfigV2, McpServer, ModelOverride, ModelRef, TagKind, ToolsetRef, remove_toolset_refs,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
@@ -24,9 +26,27 @@ async fn cascade_tags(state: &AppState, kind: Option<TagKind>, name: &str) {
     }
 }
 
+/// alias の削除に合わせて、client の許可一覧と alias / toolset の委譲先から外す。
+/// client の `*` は特定の alias を指さないので残す。
+fn detach_alias_refs(config: &mut ConfigV2, name: &str) {
+    for client in config.clients.values_mut() {
+        client.aliases.retain(|alias| alias != name);
+    }
+    for alias in config.aliases.values_mut() {
+        alias.delegates.retain(|delegate| delegate != name);
+    }
+    remove_toolset_refs(config, ToolsetRef::Delegate, name);
+}
+
+/// 削除時に他の項目からの参照を外さない種類に渡す。
+fn keep_refs(_: &mut ConfigV2, _: &str) {}
+
 macro_rules! crud {
     ($list:ident, $put:ident, $delete:ident, $field:ident, $tags:expr) => {
-        crud!($list, $delete, $field, $tags);
+        crud!($list, $put, $delete, $field, $tags, keep_refs);
+    };
+    ($list:ident, $put:ident, $delete:ident, $field:ident, $tags:expr, $detach:expr) => {
+        crud!(@list_delete $list, $delete, $field, $tags, $detach);
         pub async fn $put(_admin:RequireAdmin, State(state):State<Arc<AppState>>, Path(name):Path<String>, parts:Parts, Json(body):Json<Value>) -> Result<Json<Value>,AppError> {
             require_admin_csrf(&parts)?;
             let mut guard=state.config.write().await;
@@ -37,7 +57,7 @@ macro_rules! crud {
             Ok(Json(json!({"status":"ok","name":name})))
         }
     };
-    ($list:ident, $delete:ident, $field:ident, $tags:expr) => {
+    (@list_delete $list:ident, $delete:ident, $field:ident, $tags:expr, $detach:expr) => {
         pub async fn $list(_admin:RequireAdmin, State(state):State<Arc<AppState>>) -> Json<Value> {
             Json(json!({stringify!($field): state.config.read().await.$field}))
         }
@@ -46,6 +66,7 @@ macro_rules! crud {
             let mut guard=state.config.write().await;
             let mut config=guard.clone();
             if config.$field.remove(&name).is_none() { return Err(AppError::new(StatusCode::NOT_FOUND,"entry not found")); }
+            $detach(&mut config, &name);
             *guard = state.commit_config(config).await?;
             cascade_tags(&state, $tags, &name).await;
             Ok(Json(json!({"status":"ok"})))
@@ -58,7 +79,8 @@ crud!(
     put_alias,
     delete_alias,
     aliases,
-    Some(TagKind::Alias)
+    Some(TagKind::Alias),
+    detach_alias_refs
 );
 crud!(pools, put_pool, delete_pool, pools, None);
 crud!(

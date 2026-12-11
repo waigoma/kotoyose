@@ -616,3 +616,40 @@ async fn catalog_models_carry_price_family_order_and_connections() {
         );
     }
 }
+
+/// client や他の alias・toolset から参照されている alias も削除でき、参照は同じ書き込みで外れる。
+#[tokio::test]
+async fn alias_delete_detaches_client_and_delegate_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yml");
+    let yaml = format!(
+        "{LEGACY}
+models:
+  claude/original: {{}}
+places:
+  host: {{on: host}}
+toolsets:
+  kit: {{delegates: [gone, kept]}}
+aliases:
+  gone: {{compose: {{model: claude/original, place: host}}}}
+  kept: {{compose: {{model: claude/original, place: host}}}}
+  lead: {{connection: cli, model: m, delegates: [gone, kept]}}
+clients:
+  test: {{aliases: [gone, kept, lead], places: [local], max_surface: write}}
+  all: {{aliases: ['*'], places: [local], max_surface: write}}
+"
+    );
+    std::fs::write(&path, &yaml).unwrap();
+    let (state, app) = setup(&yaml, Some(path.clone()));
+
+    let (status, body) = request(&app, "DELETE", "/admin/aliases/gone", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let config = state.config.read().await;
+    assert!(!config.aliases.contains_key("gone"));
+    assert_eq!(config.clients["test"].aliases, ["kept", "lead"]);
+    assert_eq!(config.clients["all"].aliases, ["*"]);
+    assert_eq!(config.aliases["lead"].delegates, ["kept"]);
+    assert_eq!(config.toolsets["kit"].delegates, ["kept"]);
+    let saved = ConfigV2::from_yaml_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(saved == *config);
+}
