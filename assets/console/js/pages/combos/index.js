@@ -113,13 +113,14 @@ export async function renderCombos(main, context) {
     api.poolState().catch((error) => ({ error: error.message })), loadCatalog(),
   ]);
   if (!main.isConnected) return;
-  await entityPage(main, context, {
+  return entityPage(main, context, {
     route: "combos",
     title: "Combos",
     subtitle: "Fallback chains: candidates in order, skipping any that are cooling down.",
     newLabel: "New combo",
     singular: "combo",
     items: config.pools || {},
+    collection: (next) => next?.pools,
     emptyText: "No combos yet. Create one to chain models with a fallback order.",
     row: (_name, value) => comboRow(value, catalog),
     notices: [catalogNotice(error)],

@@ -1,10 +1,11 @@
 // Entry point: wires the router (core) to the shell (sidebar + side peek) and the pages.
-// Every navigation re-renders the shell and reloads /admin/config.
+// Every navigation reloads /admin/config and re-renders the shell, except a move within a page that handles it itself
+// (another entry of a list page), which keeps the shell and only updates the sidebar counts.
 
 import { api } from "./core/api.js";
 import { el } from "./core/dom.js";
 import { createRouter } from "./core/router.js";
-import { renderSidebar } from "./components/nav.js";
+import { refreshNavCounts, renderSidebar } from "./components/nav.js";
 import {
   beginPeekRender,
   captureTriggerFocus,
@@ -94,8 +95,8 @@ async function refreshHost() {
 /** Draw the sidebar and an empty #main. Without the configuration no page can render, so say why and stop. */
 function frame({ page, rest, data: { config, configError, session } }) {
   const counts = { attention: undefined };
-  const main = el("main", { class: "main", id: "main" });
   if (page !== "settings") consoleHash = location.hash;
+  const main = el("main", { class: "main", id: "main" });
   sidebar?.closeAccountMenu();
   sidebar = renderSidebar({
     current: page, config, counts, host, session, onSignOut: handleSignOut,
@@ -109,6 +110,15 @@ function frame({ page, rest, data: { config, configError, session } }) {
     return null;
   }
   return { main, context: { config, counts, refreshHost } };
+}
+
+/** Keep the drawn shell for a move the shown page handles itself; without the configuration, draw it again. */
+function reuseFrame({ page, data: { config, configError } }) {
+  if (configError || !sidebar?.isConnected) return null;
+  if (page !== "settings") consoleHash = location.hash;
+  sidebar.closeAccountMenu();
+  refreshNavCounts(config);
+  return { config, counts: { attention: undefined }, refreshHost };
 }
 
 let currentPageKey;
@@ -126,6 +136,7 @@ const router = createRouter({
   },
   load,
   frame,
+  reuseFrame,
   hooks: {
     // Unsaved edits in the side peek: ask before a link, Back or a typed address leaves them.
     beforeNavigate: () => (isPeekDirty() ? confirmDiscardChanges() : true),

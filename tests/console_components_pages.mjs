@@ -1217,6 +1217,83 @@ test("tag_view_survives_opening_an_entry: search survives opening and closing th
   }
 });
 
+test("list_scroll_survives_selecting_an_entry: the list keeps its position when the page is drawn again", async () => {
+  api.tags = tagsAnswer({});
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf(), gamma: toolsetOf() } };
+  let main = await mount(renderToolsets, config, ["alpha"]);
+  listPane(main).scrollTop = 180;
+  await listPane(main).fire("scroll");
+  main = await mount(renderToolsets, config, ["gamma"]);
+  assert.equal(listPane(main).scrollTop, 180, "opening another entry keeps the list where it was");
+  main = await mount(renderPlaces, { places: { host: { on: "host" } } }, ["host"]);
+  assert.equal(listPane(main).scrollTop, 0, "another page's list starts at the top");
+  main = await mount(renderToolsets, config, []);
+  assert.equal(listPane(main).scrollTop, 180, "closing the editor keeps the list where it was");
+});
+
+test("selecting_another_entry_keeps_the_header_and_list: only the selection and the editor change", async () => {
+  api.tags = tagsAnswer({});
+  const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf({ description: "Beta" }) } };
+  destroyPeek();
+  const main = el("main");
+  document.body.replaceChildren(main);
+  const drawn = await renderToolsets(main, { config, rest: ["alpha"], refresh: async () => {} });
+  assert.equal(typeof drawn.select, "function", "a list page hands the router its select");
+  const header = main.all("h1")[0];
+  const pane = listPane(main);
+  const current = () => pane.all("a").filter((link) => link.getAttribute("aria-current") === "page")
+    .map((link) => link.getAttribute("href"));
+  const editorNames = () => main.all("h2").filter((node) => node.className.includes("editor-name"))
+    .map((node) => node.textContent);
+  assert.deepEqual(current(), ["#/toolsets/alpha"]);
+  assert.equal(await drawn.select({ config, rest: ["beta"] }), true);
+  assert.equal(main.all("h1")[0], header, "the page header is the same node");
+  assert.equal(main.all("h1").length, 1);
+  assert.equal(listPane(main), pane, "the list is the same node");
+  assert.deepEqual(current(), ["#/toolsets/beta"]);
+  assert.deepEqual(editorNames(), ["beta"], "the editor shows the new entry");
+
+  assert.equal(await drawn.select({ config, rest: ["alpha"], isCurrent: () => false }), true);
+  assert.deepEqual(editorNames(), ["beta"], "a navigation that was overtaken changes nothing");
+
+  const grown = { toolsets: { ...config.toolsets, gamma: toolsetOf() } };
+  assert.equal(await drawn.select({ config: grown, rest: ["gamma"] }), false, "a changed list asks to be drawn again");
+});
+
+test("a_slow_entry_keeps_the_previous_editor_until_it_is_ready", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  destroyPeek();
+  const main = el("main");
+  document.body.replaceChildren(main);
+  const config = { things: { a: {}, b: {}, c: {} } };
+  const waiting = {};
+  const editor = ({ name }) => (name === "a"
+    ? { body: el("p", {}, "editor a") }
+    : new Promise((resolve) => { waiting[name] = resolve; }));
+  const page = await entityPage(main, { config, rest: ["a"] }, {
+    route: "things", title: "Things", newLabel: "New thing", singular: "thing", items: config.things,
+    emptyText: "None.", showLoading: true, editor,
+  });
+  const peekText = () => main.all("aside").map((node) => node.textContent).join("");
+  assert.match(peekText(), /editor a/);
+
+  const toB = page.select({ config, rest: ["b"] });
+  await flush();
+  assert.match(peekText(), /editor a/, "the previous editor stays while the next one loads");
+  t.mock.timers.tick(300);
+  assert.match(peekText(), /Loading…/, "a slow entry says it is loading");
+  assert.equal(main.all("header").find((node) => node.className === "peek-head").hidden, true,
+    "the loading panel hides the small title, like the editor it becomes");
+  const toC = page.select({ config, rest: ["c"] });
+  waiting.c({ body: el("p", {}, "editor c") });
+  await toC;
+  waiting.b({ body: el("p", {}, "editor b") });
+  await toB;
+  assert.match(peekText(), /editor c/, "an entry selected earlier does not replace a later one");
+  assert.doesNotMatch(peekText(), /editor b/);
+  destroyPeek();
+});
+
 test("a_saved_filter_without_tags_resets: grouping disappears when tags are removed and search still works", async () => {
   api.tags = tagsAnswer({ toolset: { alpha: ["prod"], beta: [] } });
   const config = { toolsets: { alpha: toolsetOf(), beta: toolsetOf() } };

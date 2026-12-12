@@ -120,6 +120,7 @@ export async function renderProviders(main, { config, rest, query, refresh }) {
     subtitle: "What runs turns, how it signs in, and what children may install.",
     actions: [checkAll, el("a", { class: "btn btn-primary", href: connectionHash(NEW_CONNECTION, actionProvider) }, "New connection")],
   }), catalogNotices, status, split);
+  list.restoreScroll();
 
   let savingOrder = false;
   let checking = null;

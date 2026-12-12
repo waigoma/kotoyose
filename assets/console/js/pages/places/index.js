@@ -34,7 +34,7 @@ export async function renderPlaces(main, context) {
   const [{ children, error: childrenError }, { catalog, error }] = await Promise.all([loadChildren(), loadCatalog()]);
   if (!main.isConnected) return;
   const catalogPlaces = new Map((catalog?.places || []).map((place) => [place.name, place]));
-  await entityPage(main, context, {
+  return entityPage(main, context, {
     route: "places",
     title: "Places",
     subtitle: "Choose where a compose alias runs and which workspace folders are available on that machine.",

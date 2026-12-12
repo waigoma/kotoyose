@@ -217,6 +217,26 @@ test("Console entry point and Settings navigation", async (t) => {
     assert.equal(backLink(), undefined);
   });
 
+  await t.test("moving_between_entries_of_a_list_page_keeps_the_shell_and_header", async () => {
+    const alias = { connection: "local", model: "m" };
+    api.config = async () => ({ aliases: { a: alias, b: alias } });
+    try {
+      await navigate("#/aliases/a");
+      const main = document.getElementById("main");
+      const shell = sidebar();
+      const header = main.all("h1")[0];
+      assert.equal(header.textContent, "Aliases");
+      await navigate("#/aliases/b");
+      assert.equal(document.getElementById("main"), main, "the same <main> stays on the page");
+      assert.equal(sidebar(), shell, "the sidebar is not drawn again");
+      assert.equal(main.all("h1")[0], header, "the page header is not drawn again");
+      await navigate("#/toolsets");
+      assert.notEqual(document.getElementById("main"), main, "another page gets a new <main>");
+    } finally {
+      api.config = async () => ({});
+    }
+  });
+
   await t.test("host_view_is_not_fetched_on_every_navigation", () => {
     assert.equal(shellHostRequests, 1);
     assert.equal(pageHostRequests, 1);

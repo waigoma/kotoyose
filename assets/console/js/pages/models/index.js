@@ -74,7 +74,7 @@ export async function renderModels(main, context) {
       refreshButton.disabled = false;
     }
   } }, "Refresh list");
-  await entityPage(main, context, {
+  return entityPage(main, context, {
     route: "models",
     title: "Models",
     subtitle: "What each provider offers and where it runs.",

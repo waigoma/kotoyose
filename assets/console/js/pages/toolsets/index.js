@@ -123,7 +123,7 @@ export async function renderToolsets(main, context) {
     { ...defaultApproval, label: "Default", title: defaultApproval.label },
     ...presets.map((option) => ({ ...option, label: APPROVAL_NAMES[option.value] ?? option.label, title: option.label })),
   ];
-  await entityPage(main, context, {
+  return entityPage(main, context, {
     route: "toolsets",
     title: "Toolsets",
     newLabel: "New toolset",

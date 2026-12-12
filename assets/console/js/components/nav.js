@@ -115,6 +115,15 @@ export function renderSidebar({
   return sidebar;
 }
 
+/** Update the sidebar's configuration counts in place, when the shell is kept across a navigation. */
+export function refreshNavCounts(config) {
+  for (const item of NAV_GROUPS.flatMap((group) => group.items)) {
+    if (item.count === "attention") continue;
+    const value = countOf(item, config, {});
+    if (value !== null) setNavCount(item.key, value);
+  }
+}
+
 /** Update a count shown in the sidebar, for counts that a page computes after loading. */
 export function setNavCount(key, value) {
   const node = document.querySelector(`[data-count="${key}"]`);

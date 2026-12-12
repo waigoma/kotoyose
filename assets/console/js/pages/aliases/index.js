@@ -22,7 +22,7 @@ export async function renderAliases(main, context) {
     Promise.resolve().then(() => api.mcpStatus()).catch(() => null)]);
   if (!main.isConnected) return;
   const aliasTags = tags?.alias;
-  await entityPage(main, context, {
+  return entityPage(main, context, {
     route: "aliases",
     title: "Aliases",
     subtitle: "Named agents: a model, where it runs and what it may use.",

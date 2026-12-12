@@ -1,4 +1,5 @@
 import { el, preservingFocus } from "../../core/dom.js";
+import { keepScrollPosition } from "../../core/scroll-memory.js";
 import { compactRow } from "../../components/list.js";
 import { providerHash } from "../../components/provider-connections.js";
 import { emptyState } from "../../components/states.js";
@@ -15,6 +16,7 @@ export function providerList(selected) {
   });
   const node = el("nav", { class: "entity-list-pane", "aria-label": "Providers list" }, search, list,
     el("a", { class: "btn btn-sm provider-add", href: "#/providers/custom/new" }, "+ Custom provider"));
+  const restoreScroll = keepScrollPosition(node, "list:providers");
   let entries = [];
   let shown;
   let groups = [];
@@ -48,6 +50,8 @@ export function providerList(selected) {
   return {
     node,
     update(next) { entries = next; draw(); },
+    /** Return the list to where it was before the page was drawn again; call once it is on the page. */
+    restoreScroll,
     first: () => groups[0]?.rows[0]?.id,
     neighbour(id, direction) {
       const group = groups.find(({ rows }) => rows.some((row) => row.id === id));

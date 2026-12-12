@@ -448,7 +448,7 @@ export async function renderMcps(main, context) {
     draftsSlot.setSources(data.sources);
     return data;
   });
-  await entityPage(main, context, {
+  return entityPage(main, context, {
     route: "mcps",
     title: "MCPs",
     subtitle: "MCP servers whose tools aliases can attach to a run.",

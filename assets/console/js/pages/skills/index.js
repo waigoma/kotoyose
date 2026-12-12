@@ -133,7 +133,7 @@ function filesSection({ entry, name, pane, reload, select, guard }) {
 }
 
 export async function renderSkills(main, context) {
-  await libraryPage(main, context, {
+  return libraryPage(main, context, {
     kind: "skills",
     title: "Skills",
     subtitle: "SKILL.md and its files, offered to the agent by the aliases that use them.",

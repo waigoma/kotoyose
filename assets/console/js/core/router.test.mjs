@@ -52,6 +52,65 @@ test("a navigation that loads after a newer one is dropped; the shown page is to
   assert.deepEqual(events.slice(4), ["teardown:second", "navigate:dashboard:true", "dashboard", "after"]);
 });
 
+test("a page can ask whether its render is still the latest navigation", async () => {
+  const main = { isConnected: true };
+  const seen = [];
+  let release;
+  const router = createRouter({
+    pages: { dashboard: () => {}, aliases: async (_main, { rest, isCurrent }) => {
+      seen.push([rest[0], isCurrent()]);
+      if (rest[0] === "a") await new Promise((resolve) => { release = resolve; });
+      seen.push([rest[0], isCurrent()]);
+    } },
+    load: async () => ({}),
+    frame: () => ({ main, context: {} }),
+  });
+  globalThis.location = { hash: "#/aliases/a" };
+  const first = router.render();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  location.hash = "#/aliases/b";
+  await router.render();
+  release();
+  await first;
+  assert.deepEqual(seen, [["a", true], ["b", true], ["b", true], ["a", false]]);
+});
+
+test("a move within the shown page goes to its select; a changed list or a refresh draws the page again", async () => {
+  globalThis.location = { hash: "#/aliases/a" };
+  const events = [];
+  let accept = true;
+  let refresh;
+  const main = { isConnected: true };
+  const router = createRouter({
+    pages: { dashboard: () => {}, aliases: (_main, context) => {
+      events.push(`render:${context.rest[0]}`);
+      refresh = context.refresh;
+      return {
+        teardown: () => events.push("teardown"),
+        select: async ({ rest, config }) => { events.push(`select:${rest[0]}:${config}`); return accept; },
+      };
+    } },
+    load: async () => ({ config: "fresh" }),
+    frame: () => { events.push("frame"); return { main, context: {} }; },
+    reuseFrame: ({ data }) => { events.push("reuse"); return { config: data.config }; },
+    hooks: { afterPage: () => events.push("after") },
+  });
+  await router.render();
+  location.hash = "#/aliases/b";
+  await router.render();
+  assert.deepEqual(events, ["frame", "render:a", "after", "reuse", "select:b:fresh", "after"]);
+
+  events.length = 0;
+  accept = false;
+  location.hash = "#/aliases/c";
+  await router.render();
+  assert.deepEqual(events, ["reuse", "select:c:fresh", "teardown", "frame", "render:c", "after"]);
+
+  events.length = 0;
+  await refresh({ notice: "Saved." });
+  assert.deepEqual(events, ["teardown", "frame", "render:c", "after"]);
+});
+
 test("frame returning null stops before the page renders", async () => {
   globalThis.location = { hash: "#/dashboard" };
   let rendered = false;

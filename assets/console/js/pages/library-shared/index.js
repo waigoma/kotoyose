@@ -285,7 +285,7 @@ export async function libraryPage(main, context, options) {
   ]);
   if (!main.isConnected) return;
   const storage = status?.storage || null;
-  await entityPage(main, context, {
+  return entityPage(main, context, {
     route: kind,
     title: options.title,
     subtitle: options.subtitle,

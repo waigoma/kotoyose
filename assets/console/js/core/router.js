@@ -1,4 +1,5 @@
-// Hash router and render loop. Every navigation reloads the shared data, redraws the frame, and renders one page.
+// Hash router and render loop. Every navigation reloads the shared data, redraws the frame, and renders one page;
+// a move within the shown page goes to that page's `select` instead, which keeps the frame and the page.
 // UI concerns (sidebar, side peek) are passed in by main.js, so core imports nothing from components or pages.
 
 /**
@@ -24,14 +25,19 @@ export function parseHash(hash, pageKeys, fallback = "dashboard") {
 
 /**
  * @param {object} options
- * @param {Record<string, (main: HTMLElement, context: object) => Promise<Function|void>|Function|void>} options.pages
- *   page renderers; a returned function is called before the next navigation (teardown)
+ * @param {Record<string, (main: HTMLElement, context: object) => Promise<Function|object|void>|Function|object|void>} options.pages
+ *   page renderers. A returned function is called before the next navigation (teardown). A returned object with
+ *   `select(context)` handles the next navigation to the same page (another entry, another query) without drawing
+ *   the page again: it resolves true when it did, or false to have the page drawn again
  * @param {Record<string, string>} [options.redirects] legacy page keys and their replacement paths
  * @param {(route: object) => string | undefined} [options.canonicalHash] replacement hash for a parsed route
  * @param {string} [options.fallback] page for an empty or unknown hash
  * @param {() => Promise<object>} options.load shared data for the frame (config, session); called on every navigation
  * @param {(args: { page: string, rest: string[], data: object }) => { main: HTMLElement, context: object } | null} options.frame
- *   draws the shell and returns the page container plus context for the page, or null when nothing more can render
+ *   draws the shell and returns the page container plus context for the page, or null when nothing more can render.
+ * @param {(args: { page: string, rest: string[], data: object }) => object | null} [options.reuseFrame]
+ *   the page context for a navigation that the shown page's `select` handles, keeping the drawn frame; null draws
+ *   the frame again
  * @param {object} [options.hooks] lifecycle callbacks:
  *   `beforeNavigate({ from, to })` before a hash change is followed (a click on an in-app link, Back / Forward, a
  *   typed address): return true to go on, false to stay, or a promise of either (the address shows `from` while it
@@ -39,11 +45,14 @@ export function parseHash(hash, pageKeys, fallback = "dashboard") {
  *   `navigate({ page, rest, pageChanged })` before loading, `beforePage()` right before rendering,
  *   `afterPage(main)` once the page rendered, `missingPage()` when there is no renderer
  */
-export function createRouter({ pages, fallback = "dashboard", load, frame, hooks = {}, redirects = {}, canonicalHash }) {
+export function createRouter({
+  pages, fallback = "dashboard", load, frame, reuseFrame, hooks = {}, redirects = {}, canonicalHash,
+}) {
   const pageKeys = new Set(Object.keys(pages));
   let generation = 0;
   let cleanupPage = null;
   let currentPage = null;
+  let shownView = null; // the shown page's `select`, with the container it drew into
   let shownHash = null; // the hash of the latest render; a blocked navigation puts it back
   let allowedHash = null; // a hash the guard already agreed to (followed after the question)
   let asking = null;
@@ -60,7 +69,10 @@ export function createRouter({ pages, fallback = "dashboard", load, frame, hooks
     }
   }
 
-  async function render({ notice } = {}) {
+  /** Draw the page again, as after a save: never handed to `select`. */
+  const refresh = (options = {}) => render({ ...options, full: true });
+
+  async function render({ notice, full = false } = {}) {
     const run = ++generation;
     const match = /^#\/?([^/?]+)(.*)$/.exec(location.hash);
     const destination = match && Object.hasOwn(redirects, match[1]) && redirects[match[1]];
@@ -69,13 +81,33 @@ export function createRouter({ pages, fallback = "dashboard", load, frame, hooks
     const canonical = canonicalHash?.(route) || hash;
     if (canonical !== location.hash) history.replaceState(history.state, "", canonical);
     shownHash = canonical;
-    runCleanup();
     const { page, rest, query } = canonical === hash ? route : parseHash(canonical, pageKeys, fallback);
+    const view = !full && currentPage === page ? shownView : null;
+    if (!view) {
+      shownView = null;
+      runCleanup();
+    }
     hooks.navigate?.({ page, rest, pageChanged: Boolean(currentPage && currentPage !== page) });
     currentPage = page;
     const data = await load();
     // A newer navigation started while this one was loading: let that one draw.
     if (run !== generation) return;
+    const isCurrent = () => run === generation;
+
+    if (view) {
+      const context = reuseFrame?.({ page, rest, data });
+      if (context && view.main.isConnected) {
+        hooks.beforePage?.();
+        const selected = await view.select({ ...context, rest, query, notice, refresh, isCurrent });
+        if (run !== generation) return;
+        if (selected) {
+          hooks.afterPage?.(view.main);
+          return;
+        }
+      }
+      shownView = null;
+      runCleanup();
+    }
 
     const drawn = frame({ page, rest, data });
     if (!drawn) return;
@@ -86,12 +118,15 @@ export function createRouter({ pages, fallback = "dashboard", load, frame, hooks
       hooks.missingPage?.();
       return;
     }
-    const teardown = await renderPage(main, { ...context, rest, query, notice, refresh: render });
+    // A page that waits (for data or its editor) checks this before drawing: a newer navigation may have started.
+    const result = await renderPage(main, { ...context, rest, query, notice, refresh, isCurrent });
+    const teardown = typeof result === "function" ? result : result?.teardown;
     if (run !== generation || !main.isConnected) {
       if (typeof teardown === "function") teardown();
       return;
     }
     if (typeof teardown === "function") cleanupPage = teardown;
+    if (typeof result?.select === "function") shownView = { main, select: result.select };
     hooks.afterPage?.(main);
   }
 

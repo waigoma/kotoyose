@@ -649,3 +649,14 @@ test("the routed declaration editor reports a failed load and asks before leavin
     destroyPeek();
   }
 });
+
+test("the provider list keeps its scroll position when another provider is opened", async () => {
+  rows = fixture;
+  await show("#/providers/claude");
+  list().scrollTop = 90;
+  await list().fire("scroll");
+  await show("#/providers/codex");
+  assert.equal(list().scrollTop, 90);
+  teardown?.();
+  teardown = undefined;
+});

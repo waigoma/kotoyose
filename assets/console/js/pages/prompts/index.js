@@ -6,7 +6,7 @@ import { libraryHash, libraryPage } from "../library-shared/index.js";
 export const promptHash = (name) => libraryHash("prompts", name);
 
 export async function renderPrompts(main, context) {
-  await libraryPage(main, context, {
+  return libraryPage(main, context, {
     kind: "prompts",
     title: "Prompts",
     subtitle: "Instructions that aliases add to the system prompt.",

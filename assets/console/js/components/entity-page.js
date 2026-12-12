@@ -5,6 +5,7 @@
 
 import { encodeSegment } from "../core/api.js";
 import { append, el } from "../core/dom.js";
+import { forgetScrollPositions, keepScrollPosition } from "../core/scroll-memory.js";
 import { distinctTags, groupByTag, searchNames, sortNames, tagColor, UNTAGGED } from "../core/tag-view.js";
 import { NEW, textInput, validateName } from "./form.js";
 import { compactRow } from "./list.js";
@@ -13,13 +14,17 @@ import { createDirtyTracker, openPeek } from "./peek.js";
 import { editorHeader, moreMenu } from "./settings-parts.js";
 import { emptyState, errorLine, errorState, loadingState, notice } from "./states.js";
 
-// Search survives the router rebuilding the page on selection changes.
+// Search and the list's scroll position survive the router rebuilding the page on selection changes.
 const searchQueries = new Map();
 
-/** Clear the saved search queries for all collection routes. */
+/** Clear the saved search queries and list positions for all collection routes. */
 export function resetTagViews() {
   searchQueries.clear();
+  forgetScrollPositions();
 }
+
+// How long a newly selected entry may load before its panel says "Loading…"; until then the previous entry stays.
+const LOADING_DELAY_MS = 300;
 
 /** The notice a save passes to `refresh`; entityForm shows it next to the save button. */
 export const SAVED = "Saved.";
@@ -60,30 +65,38 @@ export function entityHash(route, name) {
  * @param {string} [options.newClass] classes of the header's create link (a primary button by default)
  * @param {Array<Node|null>} [options.listActions] actions below search
  * @param {object} [options.defaults] the value a new entry starts from
+ * @param {(config: object) => unknown} [options.collection] where the list comes from in a later navigation's
+ *   configuration (defaults to `config[route]`); when it differs from the drawn list, `select` asks for a full render
  * @param {boolean} [options.showLoading] for an existing entry, show a loading panel while `editor` resolves; a
  *   failure offers Retry
  * @param {(args: { name: string, isNew: boolean, value: object, present: (panel: object) => void }) =>
  *   Promise<{ body: Node|Node[], isDirty?: () => boolean }>} options.editor
  *   builds the panel body (usually an entityForm); it runs after the list is drawn. `present(panel)` shows a rebuilt
  *   panel later (after reloading the entry) with the same title.
+ * @returns {Promise<{ select: (context: object) => Promise<boolean> } | null>} the drawn page. The router calls
+ *   `select` for a move to another entry of the same page: the header and the list stay, and only the selection mark
+ *   and the editor change. It resolves false when the list itself changed, so the page has to be drawn again.
  */
 export async function entityPage(main, context, options) {
   const {
     route, title, subtitle, newLabel, singular, items = {}, listLabel = `${title} list`, emptyText,
     ordered = false, row = () => ({}), notices = [], tagKind = null, tagsByName = null, extra = null, headerActions = [],
     autoSelect = true, listActions = [], groupBy = null, defaults = {}, showLoading = false, editor, newClass = "btn btn-primary",
-    searchText = (name) => name,
+    searchText = (name) => name, collection = (config) => config?.[route],
   } = options;
-  const selected = context.rest?.[0] || null;
+  // A newer navigation started while this page was loading: leave the page to that one.
+  if (context.isCurrent?.() === false) return null;
+  const listed = JSON.stringify(collection(context.config) ?? {});
   const names = ordered ? Object.keys(items) : sortNames(Object.keys(items));
   const newLink = (className) => el("a", { class: className, href: entityHash(route, NEW) }, newLabel);
   const back = `#/${route}`;
   const tagged = tagKind && distinctTags(Object.fromEntries(names.map((name) => [name, tagsByName?.[name]]))).length > 0;
+  const view = { selected: null };
   const rowCache = new Map();
   const rowFor = (name, section) => {
     const key = JSON.stringify([section, name]);
     if (rowCache.has(key)) return rowCache.get(key);
-    const props = { title: name, ...row(name, items[name] || {}), href: entityHash(route, name), selected: name === selected };
+    const props = { title: name, ...row(name, items[name] || {}), href: entityHash(route, name), selected: name === view.selected };
     const sub = props.sub ?? props.secondary;
     const tooltip = props.tooltip ?? (typeof sub === "string" ? sub : sub?.textContent ?? null);
     const node = compactRow({ ...props, tooltip });
@@ -118,8 +131,7 @@ export async function entityPage(main, context, options) {
   };
   const query = searchQueries.get(route) ?? "";
   const matchingNames = (query) => searchNames(names, query, (name) => searchText(name, items[name]));
-  const visible = matchingNames(query);
-  const listSlot = el("div", { class: "entity-list" }, listBody(visible));
+  const listSlot = el("div", { class: "entity-list" }, listBody(matchingNames(query)));
   const search = el("input", {
     class: "input entity-search", type: "search", value: query, "aria-label": `Search ${title}`,
     placeholder: `Search ${title.toLowerCase()}…`,
@@ -129,53 +141,92 @@ export async function entityPage(main, context, options) {
       listSlot.replaceChildren(...[listBody(matchingNames(next))].flat());
     },
   });
-  const detailPane = el("section", { class: "entity-detail-pane" },
-    selected ? el("a", { class: "detail-back", href: back }, `← ${title}`) : null,
-    !selected && !names.length ? emptyState("Nothing here yet", newLink("btn btn-sm")) : null);
-  const content = el("div", { class: selected ? "entity-split has-selection" : "entity-split" },
-    el("nav", { class: "entity-list-pane", "aria-label": listLabel },
-      el("div", { class: "entity-list-search" }, search, listActions), listSlot), detailPane);
+  // The detail pane keeps its node across selections: the lead (back link or empty state) and the editor change.
+  const lead = el("div", { class: "entity-detail-lead" });
+  const detailPane = el("section", { class: "entity-detail-pane" }, lead);
+  const listPane = el("nav", { class: "entity-list-pane", "aria-label": listLabel },
+    el("div", { class: "entity-list-search" }, search, listActions), listSlot);
+  const restoreListScroll = keepScrollPosition(listPane, `list:${route}`);
+  const content = el("div", { class: "entity-split" }, listPane, detailPane);
   main.classList.add("main--split");
   extra?.classList?.add("entity-split-extra");
   const noticeSlot = notices.some(Boolean) ? el("div", { class: "entity-split-notices" }, notices) : null;
   append(main, [pageHeader({ title, subtitle, actions: [...headerActions, newLink(newClass)] }), noticeSlot, extra, content]);
-  if (!selected) {
-    if (autoSelect && visible.length && typeof matchMedia === "function" && matchMedia("(min-width: 960px)").matches) {
-      const first = listSlot.querySelector("a");
-      location.replace(first.getAttribute("href"));
-    }
-    return;
-  }
+  restoreListScroll();
 
-  const onClose = () => { location.hash = back; };
-  const isNew = selected === NEW;
-  const value = isNew ? defaults : items[selected];
-  const head = isNew
-    ? { title: newLabel, titleMono: false }
-    : { title: selected, titleMono: true };
-  if (!value) {
-    openPeek({ ...head, mount: detailPane, body: errorState(`No ${singular} named "${selected}".`), onClose });
-    return;
-  }
-  const present = (panel) => {
-    openPeek({ ...head, mount: detailPane, hideHead: true, body: panel.body, onClose,
-      isDirty: panel.isDirty || null });
+  /** Show `entry` (a name, NEW or null) as the selected one: its list mark, the pane around it and its classes. */
+  const markSelection = (entry) => {
+    content.className = entry ? "entity-split has-selection" : "entity-split";
+    lead.replaceChildren(...[
+      entry ? el("a", { class: "detail-back", href: back }, `← ${title}`) : null,
+      !entry && !names.length ? emptyState("Nothing here yet", newLink("btn btn-sm")) : null,
+    ].filter(Boolean));
   };
-  const show = async () => {
-    if (showLoading && !isNew) openPeek({ ...head, mount: detailPane, body: loadingState(), onClose });
-    let panel;
-    try {
-      panel = await editor({ name: selected, isNew, value, present });
-    } catch (error) {
-      if (!main.isConnected) return;
-      const retry = el("button", { class: "btn btn-sm", type: "button", onclick: () => { show(); } }, "Retry");
-      openPeek({ ...head, mount: detailPane, body: errorState(error.message, retry), onClose });
+  let showing = 0;
+  /** Select `entry` and open its editor. `waitBeforeLoading` keeps the previous editor up while a quick one loads. */
+  const showEntry = async (entry, { waitBeforeLoading }) => {
+    const ticket = ++showing;
+    view.selected = entry;
+    const current = entry ? entityHash(route, entry) : null;
+    for (const node of rowCache.values()) {
+      if (node.getAttribute("href") === current) node.setAttribute("aria-current", "page");
+      else node.removeAttribute("aria-current");
+    }
+    if (!entry) {
+      markSelection(null);
+      // Only a shown row counts: an empty list holds a "create" link instead.
+      const hasRows = [...rowCache.values()].some((node) => node.isConnected);
+      if (autoSelect && hasRows && typeof matchMedia === "function" && matchMedia("(min-width: 960px)").matches) {
+        location.replace(listSlot.querySelector("a").getAttribute("href"));
+      }
       return;
     }
-    if (!main.isConnected || !panel) return;
-    present(panel);
+    const isCurrent = () => ticket === showing && main.isConnected && context.isCurrent?.() !== false;
+    const onClose = () => { location.hash = back; };
+    const isNew = entry === NEW;
+    const value = isNew ? defaults : items[entry];
+    const head = isNew ? { title: newLabel, titleMono: false } : { title: entry, titleMono: true };
+    // Everything about the new entry goes up at once, so the pane never shows half of it.
+    const open = (panel) => {
+      if (!isCurrent()) return;
+      markSelection(entry);
+      openPeek({ ...head, mount: detailPane, onClose, ...panel });
+    };
+    if (!value) {
+      open({ body: errorState(`No ${singular} named "${entry}".`) });
+      return;
+    }
+    const present = (panel) => open({ hideHead: true, body: panel.body, isDirty: panel.isDirty || null });
+    const loading = () => open({ hideHead: true, body: loadingState() });
+    let timer = null;
+    if (showLoading && !isNew) {
+      if (waitBeforeLoading) timer = setTimeout(loading, LOADING_DELAY_MS);
+      else loading();
+    }
+    let panel;
+    try {
+      panel = await editor({ name: entry, isNew, value, present });
+    } catch (error) {
+      clearTimeout(timer);
+      const retry = el("button", { class: "btn btn-sm", type: "button", onclick: () => {
+        showEntry(entry, { waitBeforeLoading: false });
+      } }, "Retry");
+      open({ body: errorState(error.message, retry) });
+      return;
+    }
+    clearTimeout(timer);
+    if (panel) present(panel);
   };
-  await show();
+  await showEntry(context.rest?.[0] || null, { waitBeforeLoading: false });
+  return {
+    async select(next) {
+      if (JSON.stringify(collection(next.config) ?? {}) !== listed) return false;
+      // The page's own closures read the context it was drawn with: give them this navigation's query and notice.
+      Object.assign(context, next);
+      await showEntry(next.rest?.[0] || null, { waitBeforeLoading: true });
+      return true;
+    },
+  };
 }
 
 /**
