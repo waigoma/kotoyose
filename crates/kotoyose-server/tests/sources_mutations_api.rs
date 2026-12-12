@@ -348,6 +348,37 @@ async fn check_local_source_reports_available_after_edit_on_disk() {
     assert_eq!(list["items"]["skills"]["alpha"]["update"], "available");
 }
 
+/// 取り込みと Update の直後に確認を済ませ、最新なら Up to date と表示できる。
+#[tokio::test]
+async fn install_and_update_record_a_fresh_check() {
+    let dir = tempfile::tempdir().unwrap();
+    sample_tree(dir.path());
+    let (_state, app) = app();
+    let installed = install(&app, dir.path(), &["alpha"], &[]).await;
+    let id = installed["source"]["id"].as_str().unwrap();
+    assert_eq!(
+        installed["source"]["check"]["state"], "up_to_date",
+        "{installed}"
+    );
+
+    write(dir.path(), "alpha/SKILL.md", &skill_md("alpha", "changed"));
+    let (_, checked) = call_empty(&app, "POST", &format!("/admin/sources/{id}/check")).await;
+    assert_eq!(checked["check"]["state"], "available");
+
+    let preview = preview(&app, dir.path(), Some(id)).await;
+    let (status, body) = post_json(
+        &app,
+        &format!("/admin/sources/{id}/update"),
+        json!({"resolved": preview["resolved"], "skills": picks(&["alpha"]), "mcp_drafts": []}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["source"]["check"]["state"], "up_to_date", "{body}");
+    let (_, list) = get_json(&app, "/admin/sources").await;
+    assert_eq!(list["sources"][0]["check"]["state"], "up_to_date");
+    assert_eq!(list["items"]["skills"]["alpha"]["update"], "up_to_date");
+}
+
 #[tokio::test]
 async fn check_all_saves_each_result_and_survives_a_failing_source() {
     let good = tempfile::tempdir().unwrap();

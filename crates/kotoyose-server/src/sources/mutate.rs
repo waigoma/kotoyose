@@ -38,6 +38,7 @@ pub(crate) async fn install(
 ) -> Result<SourceView, AppError> {
     let bundle = fetch_bundle(state, &origin, &resolved).await?;
     let record = apply::install(state, origin, resolved, bundle, selection).await?;
+    let record = check_after_apply(state, record).await;
     listing::view_of(state, &record).await
 }
 
@@ -77,6 +78,7 @@ pub(crate) async fn update(
         request.local_changes,
     )
     .await?;
+    let record = check_after_apply(state, record).await;
     Ok((listing::view_of(state, &record).await?, detached))
 }
 
@@ -107,6 +109,23 @@ async fn run_check(state: &AppState, record: &SourceRecord) -> Result<CheckResul
         checked_at: chrono::Utc::now(),
         state: result,
     })
+}
+
+/// 取り込み・更新の直後に確認し、結果を記録へ残す。取り込んだ版が最新なら Up to date になる。
+/// 取り込み自体は済んでいるので、取得元に届かないときや保存できないときは未確認のままにする。
+async fn check_after_apply(state: &AppState, record: SourceRecord) -> SourceRecord {
+    let Ok(result) = run_check(state, &record).await else {
+        return record;
+    };
+    if matches!(result.state, UpdateState::Unknown { .. })
+        || save_check(state, &record, &result).await.is_err()
+    {
+        return record;
+    }
+    SourceRecord {
+        last_check: Some(result),
+        ..record
+    }
 }
 
 /// 確認の間に記録が書き換わっていなければ、結果を記録へ保存する。
